@@ -49,9 +49,9 @@ def test_reflected_geo_column_resolves_to_the_geo_type():
 @pytest.mark.parametrize(
     ("row", "rendered"),
     [
-        (("c", "character", 5), "c CHAR(5)"),
-        (("c", "text", 10), "c VARCHAR(10)"),
-        (("c", "text", None), "c VARCHAR"),
+        (("c", "character", 5, True), "c CHAR(5)"),
+        (("c", "text", 10, True), "c VARCHAR(10)"),
+        (("c", "text", None, True), "c VARCHAR"),
     ],
 )
 def test_reflected_string_column_keeps_its_length(row, rendered):
@@ -150,7 +150,7 @@ def test_unresolved_type_prints_its_crate_type_name():
 
 def test_reflected_unknown_type_warns_with_the_column_name():
     with pytest.warns(sa.exc.SAWarning, match="type '{0}' of column 'c'".format(UNRESOLVABLE)):
-        column = CrateDialect()._create_column_info(("c", UNRESOLVABLE, None))
+        column = CrateDialect()._create_column_info(("c", UNRESOLVABLE, None, True))
     assert isinstance(column["type"], sqltypes.NullType)
 
 
