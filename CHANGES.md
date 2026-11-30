@@ -9,6 +9,8 @@
   reported as `-2` in `result.context.last_result`.
 - Support: `insert_bulk` works on `crate+psycopg://`, with one
   `INSERT ... SELECT ... FROM UNNEST(...)` statement per chunk.
+- Docs: Added the page "asyncio and the PostgreSQL wire protocol" about the
+  experimental `crate+psycopg://` dialect.
 
 ## 2026/11/24 0.45.0
 - BREAKING: Dropped support for SQLAlchemy 1.3, which is EOL since 2021.

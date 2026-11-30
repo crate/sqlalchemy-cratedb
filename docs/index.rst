@@ -129,6 +129,28 @@ Load results into `pandas`_ DataFrame.
         print(df)
 
 
+asyncio
+=======
+
+To use SQLAlchemy's asyncio extension, connect over the PostgreSQL wire protocol
+with the experimental ``crate+psycopg://`` dialect.
+
+.. code-block:: shell
+
+    pip install 'sqlalchemy-cratedb[psycopg]'
+
+.. code-block:: python
+
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    engine = create_async_engine("crate+psycopg://crate@localhost:5432/doc")
+
+.. toctree::
+    :maxdepth: 2
+
+    psycopg
+
+
 Data Types
 ==========
 
