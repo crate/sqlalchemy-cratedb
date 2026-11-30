@@ -7,6 +7,26 @@ from testcontainers.community.cratedb import CrateDBContainer
 # The driver of the integration tests: "http" for `crate://`, "psycopg" for `crate+psycopg://`.
 TEST_DRIVER = os.environ.get("CRATEDB_DRIVER") or "http"
 
+# The result of `series()`, for the streaming tests.
+STREAM_ROWS = 50_000
+STREAM_SUM = STREAM_ROWS * (STREAM_ROWS + 1) // 2
+
+
+def series(rows=STREAM_ROWS):
+    """
+    The numbers 1 to `rows`.
+    """
+    x = sa.column("x")
+    return sa.select(x).select_from(sa.text(f"generate_series(1, {rows}) x")).where(x > 0)
+
+
+def open_cursors(connection):
+    """
+    The cursors CrateDB has open, by name, with their `is_holdable` flag.
+    """
+    query = "SELECT name, is_holdable FROM pg_catalog.pg_cursors"
+    return dict(connection.exec_driver_sql(query).all())
+
 
 class ExtraAssertions:
     """

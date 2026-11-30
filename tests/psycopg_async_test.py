@@ -30,6 +30,7 @@ from sqlalchemy.orm import declarative_base  # noqa: E402
 from sqlalchemy_cratedb import Geopoint, ObjectType  # noqa: E402
 from sqlalchemy_cratedb.dialect_psycopg import CrateDialectAsync_psycopg  # noqa: E402
 from sqlalchemy_cratedb.support import arefresh_table, refresh_after_dml  # noqa: E402
+from tests.util import STREAM_SUM, open_cursors, series  # noqa: E402
 
 
 @pytest_asyncio.fixture
@@ -37,17 +38,6 @@ async def engine(cratedb_service):
     engine = create_async_engine(cratedb_service.psycopg_dburi)
     yield engine
     await engine.dispose()
-
-
-@pytest.fixture
-def http(cratedb_service):
-    """
-    A `crate://` connection, the reference for values and reflection.
-    """
-    engine = sa.create_engine(cratedb_service.http_dburi)
-    with engine.connect() as connection:
-        yield connection
-    engine.dispose()
 
 
 @pytest.mark.parametrize("url", ["crate+psycopg://", "crate+psycopg_async://"])
@@ -336,3 +326,57 @@ async def test_no_statement_cache_warning(engine):
         warnings.simplefilter("error", sa.exc.SAWarning)
         async with engine.connect() as connection:
             await connection.execute(sa.select(sa.literal(1)))
+
+
+@pytest.mark.asyncio
+async def test_connection_stream_uses_a_server_side_cursor(engine):
+    async with engine.connect() as connection:
+        result = await connection.stream(series().execution_options(yield_per=5_000))
+        assert result._real_result.context._is_server_side
+        name = result._real_result.cursor.name
+        assert (await connection.run_sync(open_cursors))[name] is True
+        sizes, total = [], 0
+        async for partition in result.partitions():
+            sizes.append(len(partition))
+            total += sum(row[0] for row in partition)
+        assert sizes == [5_000] * 10
+        assert total == STREAM_SUM
+        assert name not in await connection.run_sync(open_cursors)
+
+
+@pytest.mark.asyncio
+async def test_session_stream_uses_a_server_side_cursor(engine):
+    async with AsyncSession(engine) as session:
+        result = await session.stream(series())
+        connection = await session.connection()
+        assert any((await connection.run_sync(open_cursors)).values())
+        assert sum([row[0] async for row in result]) == STREAM_SUM
+
+
+@pytest.mark.asyncio
+async def test_closing_a_stream_early_closes_its_cursor(engine):
+    async with engine.connect() as connection:
+        result = await connection.stream(series().execution_options(yield_per=100))
+        name = result._real_result.cursor.name
+        assert len(await result.fetchmany(10)) == 10
+        await result.close()
+        assert name not in await connection.run_sync(open_cursors)
+        assert (await connection.execute(sa.text("SELECT 42"))).scalar_one() == 42
+
+
+@pytest.mark.asyncio
+async def test_pool_closes_the_cursor_of_an_abandoned_stream(cratedb_service):
+    """
+    A `WITH HOLD` cursor outlives the rollback that ends a pooled connection's use,
+    so the dialect closes it when the connection goes back to the pool.
+    """
+    engine = create_async_engine(cratedb_service.psycopg_dburi, pool_size=1, max_overflow=0)
+    try:
+        async with engine.connect() as connection:
+            result = await connection.stream(series().execution_options(yield_per=100))
+            async for _ in result:
+                break
+        async with engine.connect() as connection:
+            assert await connection.run_sync(open_cursors) == {}
+    finally:
+        await engine.dispose()
