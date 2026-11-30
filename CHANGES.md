@@ -4,6 +4,10 @@
 - Dialect: Added the experimental `crate+psycopg://` dialect over the PostgreSQL 
   wire protocol with psycopg 3. It works with `create_engine()` and 
   `create_async_engine()`, and needs SQLAlchemy 2.0.44 or later.
+- Dialect: `crate+psycopg://` streams results through server-side cursors.
+  `yield_per`, `stream_results`, `AsyncConnection.stream()` and
+  `AsyncSession.stream()` now fetch rows in batches instead of loading the
+  whole result.
 
 ## 2026/11/24 0.45.0
 - BREAKING: Dropped support for SQLAlchemy 1.3, which is EOL since 2021.
