@@ -23,6 +23,14 @@ After that is done, you can import the library, like so:
 
     >>> from sqlalchemy_cratedb import dialect
 
+To use SQLAlchemy's asyncio extension, or to connect over the PostgreSQL wire
+protocol, install the ``psycopg`` extra. It adds the experimental
+``crate+psycopg://`` dialect, see :ref:`psycopg`.
+
+.. code-block:: shell
+
+    pip install --upgrade 'sqlalchemy-cratedb[psycopg]'
+
 Set up as a dependency
 ======================
 

@@ -10,12 +10,14 @@ name = "sqlalchemy-cratedb"
 description = "SQLAlchemy dialect for CrateDB."
 readme = "README.md"
 keywords = [
+  "asyncio",
   "CrateDB",
   "dask",
   "data io",
   "orm",
   "pandas",
   "PostgreSQL",
+  "psycopg",
   "rdbms",
   "sql",
   "SQLAlchemy",
@@ -28,6 +30,7 @@ requires-python = ">=3.10"
 classifiers = [
   "Development Status :: 5 - Production/Stable",
   "Environment :: Plugins",
+  "Framework :: AsyncIO",
   "Intended Audience :: Customer Service",
   "Intended Audience :: Developers",
   "Intended Audience :: Education",
