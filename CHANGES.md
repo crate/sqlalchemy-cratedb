@@ -3,7 +3,9 @@
 ## Unreleased
 - Dialect: Added the experimental `crate+psycopg://` dialect over the PostgreSQL 
   wire protocol with psycopg 3. It works with `create_engine()` and 
-  `create_async_engine()`, and needs SQLAlchemy 2.0.44 or later.
+  `create_async_engine()`, and needs SQLAlchemy 2.0.44 or later. The
+  `executemany_mode` option, `bulk` (default) or `loop`, selects how a
+  batch of rows is sent. `insert_bulk` works on it too.
 - Dialect: Added the `client_timeout=<seconds>` URL option to `crate+psycopg://`
   with `create_async_engine()`. A statement that waits longer is ended on the
   client: its connection is closed and replaced in the pool, and new connections
