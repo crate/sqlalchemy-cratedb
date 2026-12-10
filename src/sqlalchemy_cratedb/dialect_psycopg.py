@@ -117,13 +117,19 @@ class _QmarkConnection:
 
 
 def _pipeline_sync(connection, statement, parameters):
+    import psycopg
+
     cursors = []
     try:
         with connection.pipeline():
             for row in parameters:
                 cursor = connection.cursor()
                 cursors.append(cursor)
-                cursor.execute(statement, row)
+                try:
+                    cursor.execute(statement, row)
+                except psycopg.Error:
+                    connection.close()
+                    raise
         return [cursor.rowcount for cursor in cursors]
     finally:
         for cursor in cursors:
@@ -131,13 +137,19 @@ def _pipeline_sync(connection, statement, parameters):
 
 
 async def _pipeline_async(connection, statement, parameters):
+    import psycopg
+
     cursors = []
     try:
         async with connection.pipeline():
             for row in parameters:
                 cursor = connection.cursor()
                 cursors.append(cursor)
-                await cursor.execute(statement, row)
+                try:
+                    await cursor.execute(statement, row)
+                except psycopg.Error:
+                    await connection.close()
+                    raise
         return [cursor.rowcount for cursor in cursors]
     finally:
         for cursor in cursors:
@@ -167,6 +179,15 @@ def _import_psycopg():
             "Install it with `pip install 'sqlalchemy-cratedb[psycopg]'`."
         )
     return psycopg
+
+
+def _check_executemany_mode(value):
+    if value not in EXECUTEMANY_MODES:
+        raise ValueError(
+            f"executemany_mode={value!r} is not supported, "
+            f"use one of {', '.join(repr(mode) for mode in EXECUTEMANY_MODES)}"
+        )
+    return value
 
 
 def _parse_prepare_threshold(value):
@@ -219,12 +240,7 @@ class CrateDialect_psycopg(CrateDialect):
 
     def __init__(self, executemany_mode="bulk", **kwargs):
         super().__init__(**kwargs)
-        if executemany_mode not in EXECUTEMANY_MODES:
-            raise ValueError(
-                f"executemany_mode={executemany_mode!r} is not supported, "
-                f"use one of {', '.join(repr(mode) for mode in EXECUTEMANY_MODES)}"
-            )
-        self.executemany_mode = executemany_mode
+        self.executemany_mode = _check_executemany_mode(executemany_mode)
 
     @classmethod
     def import_dbapi(cls):
@@ -240,6 +256,9 @@ class CrateDialect_psycopg(CrateDialect):
             opts["port"] = int(opts["port"])
         opts.update(url.query)
         opts.pop("schema", None)
+
+        if "executemany_mode" in opts:
+            self.executemany_mode = _check_executemany_mode(opts.pop("executemany_mode"))
 
         hosts, ports = PGDialect._split_multihost_from_url(self, url)
         if hosts:
@@ -292,11 +311,13 @@ class CrateDialect_psycopg(CrateDialect):
         return False
 
     def do_executemany(self, cursor, statement, parameters, context=None):
-        # psycopg's own `executemany()` is never used. CrateDB bugs:
-        # - a failed row is answered with an update count psycopg cannot read,
-        #   and the row is lost silently. crate/crate#20593
-        # - with `returning=True`, psycopg sends `Flush`, which CrateDB does not
-        #   answer after a bind error, and the connection hangs. crate/crate#20633
+        # psycopg's own `executemany()` is never used:
+        # - CrateDB answers a failed row of a batch with the update count -3, as
+        #   documented (crate/crate#20715). psycopg reads it as an unknown count,
+        #   and the row is dropped without an error.
+        # - with `returning=True`, psycopg sends `Flush`, which CrateDB before
+        #   6.5.2 does not answer after a bind error, and the connection hangs.
+        #   crate/crate#20633
         if self.executemany_mode == "loop":
             # One statement per row, so a key that matches nothing counts 0, not
             # -2 as in a bulk operation.

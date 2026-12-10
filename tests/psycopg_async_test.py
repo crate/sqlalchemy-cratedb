@@ -283,6 +283,21 @@ async def test_executemany_marks_a_failed_row(engine, http, batch_table):
 
 
 @pytest.mark.asyncio
+async def test_executemany_writes_nothing_when_a_row_cannot_be_sent(engine, http, batch_table):
+    async with engine.connect() as connection:
+        with pytest.raises(sa.exc.ProgrammingError, match="cannot adapt type 'set'") as excinfo:
+            await connection.execute(
+                sa.text("INSERT INTO psycopg_async_batch (id, value) VALUES (:id, :value)"),
+                [{"id": 1, "value": 10}, {"id": 2, "value": {1, 2}}, {"id": 3, "value": 30}],
+            )
+        assert excinfo.value.connection_invalidated
+        await connection.rollback()
+        assert (await connection.execute(sa.text("SELECT 1"))).scalar_one() == 1
+    http.exec_driver_sql("REFRESH TABLE psycopg_async_batch")
+    assert http.exec_driver_sql("SELECT count(*) FROM psycopg_async_batch").scalar() == 0
+
+
+@pytest.mark.asyncio
 async def test_insert_bulk_via_run_sync(engine, http):
     pd = pytest.importorskip("pandas")
     from sqlalchemy_cratedb import insert_bulk

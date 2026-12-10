@@ -131,7 +131,8 @@ def _insert_bulk_unnest(pd_table, conn, keys, data_iter):
     )
     logger.debug("Bulk SQL:     %s", sql)
     logger.debug("Bulk records: %s", len(rows))
-    return conn.exec_driver_sql(sql, tuple(list(column) for column in zip(*rows))).rowcount
+    parameters = tuple(list(column) for column in zip(*rows))
+    return _check_count(conn.exec_driver_sql(sql, parameters).rowcount, rows, sql)
 
 
 def _insert_row_objects(conn, target, keys, rows):
@@ -159,13 +160,27 @@ def _insert_row_objects(conn, target, keys, rows):
     previous = conn.exec_driver_sql("SHOW error_on_unknown_object_key").scalar()
     conn.exec_driver_sql("SET SESSION error_on_unknown_object_key = false")
     try:
-        return conn.exec_driver_sql(sql, (objects,)).rowcount
+        count = conn.exec_driver_sql(sql, (objects,)).rowcount
     finally:
         conn.exec_driver_sql(
             "SET SESSION error_on_unknown_object_key = {}".format(
                 "true" if str(previous).lower() in ("true", "on", "t", "1") else "false"
             )
         )
+    return _check_count(count, rows, sql)
+
+
+def _check_count(count, rows, sql):
+    if count < len(rows):
+        raise sa.exc.DataError(
+            sql,
+            None,
+            ValueError(
+                f"Inserted {count} of {len(rows)} rows. CrateDB skips a row with a value "
+                "that does not cast to its column type, or with a duplicate primary key."
+            ),
+        )
+    return count
 
 
 @contextmanager

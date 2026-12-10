@@ -169,6 +169,15 @@ def test_unknown_executemany_mode_is_refused():
         sa.create_engine("crate+psycopg://", executemany_mode="values")
 
 
+def test_executemany_mode_from_url():
+    url = "crate+psycopg://localhost/?executemany_mode=loop"
+    engine = sa.create_engine(url)
+    assert engine.dialect.executemany_mode == "loop"
+    assert "executemany_mode" not in connect_args(url)
+    with pytest.raises(ValueError, match="executemany_mode='values' is not supported"):
+        sa.create_engine("crate+psycopg://localhost/?executemany_mode=values")
+
+
 def test_insert_bulk_path_per_dialect():
     assert CrateDialect_psycopg._insert_bulk_unnest is True
     assert sa.create_engine("crate://").dialect._insert_bulk_unnest is False
@@ -567,6 +576,19 @@ def test_executemany_does_not_use_psycopg_executemany(engine, http, readings, mo
     assert outcome == ([1, -2, 1], 2)
 
 
+@pytest.mark.parametrize("value", [{1, 2}, [1, 2.5]], ids=["set", "mixed list"])
+def test_executemany_writes_nothing_when_a_row_cannot_be_sent(engine, http, readings, value):
+    parameters = [{"id": 3, "value": 30}, {"id": 4, "value": value}, {"id": 5, "value": 50}]
+    with engine.connect() as connection:
+        with pytest.raises((sa.exc.ProgrammingError, sa.exc.DataError)) as excinfo:
+            connection.execute(INSERT_READING, parameters)
+        assert excinfo.value.connection_invalidated
+        connection.rollback()
+        assert connection.execute(sa.text("SELECT 1")).scalar_one() == 1
+    http.exec_driver_sql("REFRESH TABLE psycopg_readings")
+    assert http.exec_driver_sql("SELECT count(*) FROM psycopg_readings").scalar() == 0
+
+
 def test_executemany_loop_stops_at_the_failed_row(cratedb_service, http, readings):
     engine = sa.create_engine(cratedb_service.psycopg_dburi, executemany_mode="loop")
     parameters = [
@@ -852,6 +874,40 @@ def test_insert_bulk_quotes_column_names(engine, http):
         assert sorted(rows, key=repr) == sorted(expected, key=repr)
     finally:
         http.exec_driver_sql("DROP TABLE IF EXISTS psycopg_bulk_names")
+
+
+SKIPPED_ROWS = {
+    # name: (column DDL, stored before, frame column, stored after)
+    "value that does not cast": ("v INT", [], ["1", "abc", "3"], [(1,), (3,)]),
+    "duplicate primary key": ("v INT PRIMARY KEY", [2], [1, 2, 3], [(1,), (2,), (3,)]),
+}
+
+
+@pytest.mark.parametrize("case", SKIPPED_ROWS)
+def test_insert_bulk_raises_when_rows_are_skipped(engine, http, case):
+    pd = pytest.importorskip("pandas")
+    from sqlalchemy_cratedb import insert_bulk
+
+    ddl, before, values, after = SKIPPED_ROWS[case]
+    http.exec_driver_sql("DROP TABLE IF EXISTS psycopg_bulk_skipped")
+    http.exec_driver_sql(f"CREATE TABLE psycopg_bulk_skipped ({ddl})")
+    for value in before:
+        http.exec_driver_sql("INSERT INTO psycopg_bulk_skipped (v) VALUES (?)", (value,))
+    try:
+        with engine.connect() as connection:
+            with pytest.raises(sa.exc.DataError, match=r"Inserted 2 of 3 rows"):
+                pd.DataFrame({"v": values}).to_sql(
+                    "psycopg_bulk_skipped",
+                    con=connection,
+                    index=False,
+                    if_exists="append",
+                    method=insert_bulk,
+                )
+        http.exec_driver_sql("REFRESH TABLE psycopg_bulk_skipped")
+        rows = http.exec_driver_sql("SELECT v FROM psycopg_bulk_skipped ORDER BY v").all()
+        assert rows == after
+    finally:
+        http.exec_driver_sql("DROP TABLE IF EXISTS psycopg_bulk_skipped")
 
 
 MIXED_TYPES = {
