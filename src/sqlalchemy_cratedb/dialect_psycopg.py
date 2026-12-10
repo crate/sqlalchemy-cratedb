@@ -1,4 +1,6 @@
 import datetime as dt
+import functools
+import math
 import os
 import re
 import sys
@@ -8,9 +10,11 @@ import sqlalchemy as sa
 from sqlalchemy import types as sqltypes
 from sqlalchemy.dialects.postgresql.base import PGDialect
 from sqlalchemy.engine import default
+from sqlalchemy.exc import ArgumentError
 from sqlalchemy.pool import AsyncAdaptedQueuePool
 from verlib2 import Version
 
+from . import _psycopg_timeout
 from .sa_version import SA_VERSION
 
 MIN_SQLALCHEMY_VERSION = Version("2.0.44")
@@ -196,6 +200,23 @@ def _parse_prepare_threshold(value):
     return int(value)
 
 
+def _parse_client_timeout(value):
+    """
+    `client_timeout` in seconds. `None` and 0 leave it off.
+    """
+    if value is None:
+        return None
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        raise ArgumentError(f"client_timeout must be a number of seconds, got {value!r}") from None
+    if not math.isfinite(seconds):
+        raise ArgumentError(f"client_timeout must be a finite number, got {value!r}")
+    if seconds < 0:
+        raise ArgumentError(f"client_timeout must not be negative, got {value!r}")
+    return seconds or None
+
+
 def _libpq_root_cert_configured():
     """
     Whether libpq finds a CA set of its own: `PGSSLROOTCERT`, or the default
@@ -274,6 +295,11 @@ class CrateDialect_psycopg(CrateDialect):
         opts["prepare_threshold"] = _parse_prepare_threshold(opts.get("prepare_threshold"))
         opts.setdefault("connect_timeout", 10)
 
+        client_timeout = _parse_client_timeout(opts.pop("client_timeout", None))
+        if client_timeout is not None:
+            self._check_client_timeout_supported()
+            opts["client_timeout"] = client_timeout
+
         if (
             opts.get("sslmode") in ("verify-ca", "verify-full")
             and "sslrootcert" not in opts
@@ -287,7 +313,21 @@ class CrateDialect_psycopg(CrateDialect):
                 opts["sslrootcert"] = certifi.where()
         return [], opts
 
+    def _check_client_timeout_supported(self):
+        if not self.is_async:
+            raise ArgumentError(
+                "client_timeout is only available with create_async_engine(). "
+                "With create_engine(), use connect_timeout, and tcp_user_timeout on Linux."
+            )
+
+    def _apply_client_timeout(self, cparams, client_timeout):
+        self._check_client_timeout_supported()
+        return cparams
+
     def connect(self, *cargs, **cparams):
+        client_timeout = _parse_client_timeout(cparams.pop("client_timeout", None))
+        if client_timeout is not None:
+            cparams = self._apply_client_timeout(cparams, client_timeout)
         return default.DefaultDialect.connect(self, *cargs, **cparams)
 
     def on_connect(self):
@@ -369,12 +409,26 @@ class CrateDialectAsync_psycopg(CrateDialect_psycopg):
     supports_statement_cache = True
     poolclass = AsyncAdaptedQueuePool
 
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self._host_cooldown = _psycopg_timeout.HostCooldown()
+
     @classmethod
     def import_dbapi(cls):
         from sqlalchemy.dialects.postgresql.psycopg import PGDialectAsync_psycopg
 
         _import_psycopg()
         return PGDialectAsync_psycopg.import_dbapi()
+
+    def _apply_client_timeout(self, cparams, client_timeout):
+        return {
+            **cparams,
+            "async_creator_fn": functools.partial(
+                _psycopg_timeout.connect,
+                client_timeout=client_timeout,
+                host_cooldown=self._host_cooldown,
+            ),
+        }
 
     def get_driver_connection(self, connection):
         return connection._connection
