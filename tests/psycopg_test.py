@@ -3,6 +3,7 @@ import decimal
 import importlib
 import subprocess
 import sys
+import types
 import uuid
 
 import pytest
@@ -21,23 +22,13 @@ from sqlalchemy_cratedb.dialect_psycopg import (  # noqa: E402
     CrateDialect_psycopg,
     CrateDialectAsync_psycopg,
 )
+from tests.util import STREAM_ROWS, STREAM_SUM, open_cursors, series  # noqa: E402
 
 
 @pytest.fixture
 def engine(cratedb_service):
     engine = sa.create_engine(cratedb_service.psycopg_dburi)
     yield engine
-    engine.dispose()
-
-
-@pytest.fixture
-def http(cratedb_service):
-    """
-    A `crate://` connection, the reference for values and reflection.
-    """
-    engine = sa.create_engine(cratedb_service.http_dburi)
-    with engine.connect() as connection:
-        yield connection
     engine.dispose()
 
 
@@ -1067,3 +1058,94 @@ def test_orm_object_partial_update(engine, http):
         assert stored == {"firmware": "1.1", "room": None}
     finally:
         Base.metadata.drop_all(http)
+
+
+@pytest.mark.parametrize("dialect_cls", [CrateDialect_psycopg, CrateDialectAsync_psycopg])
+def test_server_side_cursors_are_supported(dialect_cls):
+    assert dialect_cls.supports_server_side_cursors
+
+
+def test_yield_per_uses_a_server_side_cursor(engine):
+    with engine.connect() as connection:
+        result = connection.execute(series().execution_options(yield_per=5_000))
+        assert result.context._is_server_side
+        name = result.cursor.name
+        assert open_cursors(connection)[name] is True
+        sizes, total = [], 0
+        for partition in result.partitions():
+            sizes.append(len(partition))
+            total += sum(row[0] for row in partition)
+        assert sizes == [5_000] * 10
+        assert total == STREAM_SUM
+        assert name not in open_cursors(connection)
+
+
+def test_stream_results_on_text_uses_a_server_side_cursor(engine):
+    with engine.connect() as connection:
+        result = connection.execution_options(stream_results=True).execute(
+            sa.text(f"SELECT x FROM generate_series(1, {STREAM_ROWS}) x")
+        )
+        assert result.context._is_server_side
+        assert sum(row[0] for row in result) == STREAM_SUM
+
+
+def test_orm_yield_per_uses_a_server_side_cursor(engine):
+    with sa.orm.Session(engine) as session:
+        before = open_cursors(session.connection())
+        result = session.execute(series().execution_options(yield_per=5_000))
+        new = open_cursors(session.connection()).items() - before.items()
+        assert [holdable for _, holdable in new] == [True]
+        assert [len(partition) for partition in result.partitions()] == [5_000] * 10
+
+
+def test_closing_a_stream_early_closes_its_cursor(engine):
+    with engine.connect() as connection:
+        result = connection.execute(series().execution_options(yield_per=100))
+        name = result.cursor.name
+        assert len(result.fetchmany(10)) == 10
+        result.close()
+        assert name not in open_cursors(connection)
+        assert connection.execute(sa.text("SELECT 42")).scalar_one() == 42
+
+
+def test_default_execution_does_not_use_a_server_side_cursor(engine):
+    with engine.connect() as connection:
+        result = connection.execute(series(10))
+        assert not result.context._is_server_side
+        assert len(result.all()) == 10
+
+
+def abandon_unread(result):
+    result.fetchmany(5)
+
+
+def abandon_with_break(result):
+    for _ in result:
+        break
+
+
+def abandon_with_exception(result):
+    with pytest.raises(RuntimeError):
+        for _ in result:
+            raise RuntimeError
+
+
+@pytest.mark.parametrize("abandon", [abandon_unread, abandon_with_break, abandon_with_exception])
+def test_pool_closes_the_cursor_of_an_abandoned_stream(cratedb_service, abandon):
+    engine = sa.create_engine(cratedb_service.psycopg_dburi, pool_size=1, max_overflow=0)
+    try:
+        with engine.connect() as connection:
+            result = connection.execute(series().execution_options(yield_per=100))
+            name = result.cursor.name
+            abandon(result)
+            assert name in open_cursors(connection)
+        with engine.connect() as connection:
+            assert name not in open_cursors(connection)
+    finally:
+        engine.dispose()
+
+
+def test_rollback_without_server_side_cursors_sends_nothing():
+    dialect = sa.create_engine("crate+psycopg://").dialect
+    # `cursor=None`: a round trip would fail.
+    dialect.do_rollback(types.SimpleNamespace(info={}, cursor=None))

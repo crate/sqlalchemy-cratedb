@@ -15,10 +15,12 @@ from sqlalchemy.pool import AsyncAdaptedQueuePool
 from verlib2 import Version
 
 from . import _psycopg_timeout
-from .sa_version import SA_VERSION
+from .sa_version import SA_2_1, SA_VERSION
 
 MIN_SQLALCHEMY_VERSION = Version("2.0.44")
 MIN_PSYCOPG_VERSION = Version("3.3.9")
+_SERVER_SIDE_CURSOR_OPTIONS = {"withhold": True, "scrollable": False}
+_HAS_SERVER_SIDE_CURSORS = "crate_has_server_side_cursors"
 
 if SA_VERSION < MIN_SQLALCHEMY_VERSION:
     raise ImportError(
@@ -246,11 +248,39 @@ def _json_dumper():
     return CrateJsonDumper
 
 
+class _ExecutionContext_psycopg(default.DefaultExecutionContext):
+    def create_server_side_cursor(self):
+        """
+        A named cursor for `stream_results` and `yield_per`, declared `WITH HOLD`.
+        """
+        self._dbapi_connection.info[_HAS_SERVER_SIDE_CURSORS] = True
+        name = f"c_{uuid.uuid4().hex[:16]}"
+        if self.dialect.is_async and SA_VERSION >= SA_2_1:
+            # SQLAlchemy 2.1's async adapter passes no options to the cursor.
+            return _async_withhold_cursor_class()(self._dbapi_connection.dbapi_connection, name)
+        return self._dbapi_connection.cursor(name, **_SERVER_SIDE_CURSOR_OPTIONS)
+
+
+@functools.cache
+def _async_withhold_cursor_class():
+    from sqlalchemy.dialects.postgresql.psycopg import AsyncAdapt_psycopg_ss_cursor
+
+    class AsyncAdapt_psycopg_withhold_cursor(AsyncAdapt_psycopg_ss_cursor):
+        __slots__ = ()
+
+        def _make_new_cursor(self, connection):
+            return connection.cursor(self.name, **_SERVER_SIDE_CURSOR_OPTIONS)
+
+    return AsyncAdapt_psycopg_withhold_cursor
+
+
 class CrateDialect_psycopg(CrateDialect):
     driver = "psycopg"
     default_paramstyle = "pyformat"
     supports_statement_cache = True
     supports_native_decimal = True
+    supports_server_side_cursors = True
+    execution_ctx_cls = _ExecutionContext_psycopg
     colspecs = colspecs
 
     # CrateDB bug: many errors are sent with the generic SQLSTATE XX000.
@@ -344,6 +374,27 @@ class CrateDialect_psycopg(CrateDialect):
 
     def set_isolation_level(self, dbapi_connection, level):
         dbapi_connection.autocommit = True
+
+    def do_rollback(self, connection):
+        """
+        Close the cursors of streamed results that were neither read to the end
+        nor closed.
+        """
+        try:
+            info = connection.info
+        except (AttributeError, NotImplementedError):
+            # The connection of `dialect.initialize()` has no `info`, and no cursors.
+            return
+        if not info.pop(_HAS_SERVER_SIDE_CURSORS, False):
+            return
+        cursor = connection.cursor()
+        try:
+            cursor.execute("CLOSE ALL")
+        except self.loaded_dbapi.Error:
+            # The server closes the cursors of a broken connection.
+            pass
+        finally:
+            cursor.close()
 
     def is_disconnect(self, e, connection, cursor):
         if isinstance(e, self.loaded_dbapi.Error) and connection is not None:
