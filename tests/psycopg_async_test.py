@@ -478,24 +478,60 @@ def async_connect_args(url):
     return create_async_engine(url).dialect.create_connect_args(sa.engine.make_url(url))[1]
 
 
-def test_client_timeout_connects_through_the_guarded_class():
-    opts = async_connect_args("crate+psycopg://crate@localhost/doc?client_timeout=2.5")
-    assert "client_timeout" not in opts
-    creator = opts["async_creator_fn"]
+def psycopg_connect_params(monkeypatch, url, connect_args=None):
+    """
+    The keyword arguments that reach psycopg, merged as `create_engine()` does:
+    `connect_args` on top of the URL's.
+    """
+    dialect = create_async_engine(url).dialect
+    reached = {}
+    monkeypatch.setattr(
+        sa.engine.default.DefaultDialect,
+        "connect",
+        lambda self, *cargs, **cparams: reached.update(cparams),
+    )
+    cargs, cparams = dialect.create_connect_args(sa.engine.make_url(url))
+    cparams.update(connect_args or {})
+    dialect.connect(*cargs, **cparams)
+    return reached
+
+
+@pytest.mark.parametrize(
+    "url, connect_args",
+    [
+        ("crate+psycopg://crate@localhost/doc?client_timeout=2.5", None),
+        ("crate+psycopg://crate@localhost/doc", {"client_timeout": 2.5}),
+        ("crate+psycopg://crate@localhost/doc", {"client_timeout": "2.5"}),
+        ("crate+psycopg://crate@localhost/doc?client_timeout=9", {"client_timeout": 2.5}),
+    ],
+    ids=["url", "connect_args", "connect_args_string", "connect_args_over_url"],
+)
+def test_client_timeout_connects_through_the_guarded_class(monkeypatch, url, connect_args):
+    params = psycopg_connect_params(monkeypatch, url, connect_args)
+    assert "client_timeout" not in params
+    creator = params["async_creator_fn"]
     assert creator.func is _psycopg_timeout.connect
     assert creator.keywords["client_timeout"] == 2.5
 
 
 @pytest.mark.parametrize("value", ["", "0"])
-def test_client_timeout_is_off_by_default(value):
+def test_client_timeout_is_off_by_default(monkeypatch, value):
     query = f"?client_timeout={value}" if value else ""
-    assert "async_creator_fn" not in async_connect_args(f"crate+psycopg://{query}")
+    params = psycopg_connect_params(monkeypatch, f"crate+psycopg://{query}")
+    assert "client_timeout" not in params
+    assert "async_creator_fn" not in params
 
 
-@pytest.mark.parametrize("value", ["-1", "soon"])
+@pytest.mark.parametrize("value", ["-1", "soon", "nan", "inf", "-inf"])
 def test_client_timeout_invalid_values_are_refused(value):
     with pytest.raises(sa.exc.ArgumentError, match="client_timeout"):
         async_connect_args(f"crate+psycopg://?client_timeout={value}")
+
+
+@pytest.mark.parametrize("value", [-1, "soon", float("nan"), float("inf"), [5]])
+def test_client_timeout_invalid_connect_args_are_refused(monkeypatch, value):
+    with pytest.raises(sa.exc.ArgumentError, match="client_timeout"):
+        psycopg_connect_params(monkeypatch, "crate+psycopg://", {"client_timeout": value})
 
 
 def test_host_cooldown_skips_marked_hosts():
@@ -613,16 +649,34 @@ def slow_query(http):
         http.exec_driver_sql(f"KILL '{job_id}'")
 
 
+async def eventually(predicate, timeout=10.0, interval=0.2):
+    """
+    Whether `predicate()` becomes true within `timeout` seconds. The server
+    registers and kills jobs with a delay, which is longer on a slow CI runner.
+    """
+    deadline = time.monotonic() + timeout
+    while not predicate():
+        if time.monotonic() >= deadline:
+            return False
+        await asyncio.sleep(interval)
+    return True
+
+
 @pytest.mark.asyncio
-async def test_client_timeout_cuts_a_statement(cratedb_service, slow_query):
+@pytest.mark.parametrize("via", ["url", "connect_args"])
+async def test_client_timeout_cuts_a_statement(cratedb_service, slow_query, via):
     """
     `client_timeout` ends a statement on the client, the pool replaces the
     connection, and the next statement runs on a new one.
     """
-    url = sa.engine.make_url(cratedb_service.psycopg_dburi).update_query_dict(
-        {"client_timeout": "1"}
-    )
-    engine = create_async_engine(url, pool_size=1, max_overflow=0)
+    url = sa.engine.make_url(cratedb_service.psycopg_dburi)
+    if via == "url":
+        url = url.update_query_dict({"client_timeout": "1"})
+        engine = create_async_engine(url, pool_size=1, max_overflow=0)
+    else:
+        engine = create_async_engine(
+            url, pool_size=1, max_overflow=0, connect_args={"client_timeout": 1}
+        )
     try:
         started = time.monotonic()
         with pytest.raises(sa.exc.OperationalError, match=r"client_timeout \(1.0 s\) expired") as e:
@@ -667,7 +721,7 @@ async def test_without_client_timeout_nothing_is_cut(engine, slow_query):
         task = asyncio.ensure_future(connection.execute(slow_query.statement))
         await asyncio.sleep(2.0)
         assert not task.done()
-        assert slow_query.running() == 1
+        assert await eventually(lambda: slow_query.running() == 1)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
@@ -687,13 +741,11 @@ async def test_cancelled_task_raises_cancelled_error_and_stops_the_job(engine, s
             await connection.execute(slow_query.statement)
 
     task = asyncio.create_task(slow())
-    await asyncio.sleep(1.5)
-    assert slow_query.running() == 1
+    assert await eventually(lambda: slow_query.running() == 1)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    await asyncio.sleep(1.0)
-    assert slow_query.running() == 0
+    assert await eventually(lambda: slow_query.running() == 0)
     async with engine.connect() as connection:
         assert (await connection.execute(sa.text("SELECT 42"))).scalar_one() == 42
 

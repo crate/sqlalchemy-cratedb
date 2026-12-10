@@ -1,5 +1,6 @@
 import datetime as dt
 import functools
+import math
 import os
 import re
 import sys
@@ -207,8 +208,10 @@ def _parse_client_timeout(value):
         return None
     try:
         seconds = float(value)
-    except ValueError:
+    except (TypeError, ValueError):
         raise ArgumentError(f"client_timeout must be a number of seconds, got {value!r}") from None
+    if not math.isfinite(seconds):
+        raise ArgumentError(f"client_timeout must be a finite number, got {value!r}")
     if seconds < 0:
         raise ArgumentError(f"client_timeout must not be negative, got {value!r}")
     return seconds or None
@@ -294,11 +297,7 @@ class CrateDialect_psycopg(CrateDialect):
 
         client_timeout = _parse_client_timeout(opts.pop("client_timeout", None))
         if client_timeout is not None:
-            if not self.is_async:
-                raise ArgumentError(
-                    "client_timeout is only available with create_async_engine(). "
-                    "With create_engine(), use connect_timeout, and tcp_user_timeout on Linux."
-                )
+            self._check_client_timeout_supported()
             opts["client_timeout"] = client_timeout
 
         if (
@@ -314,7 +313,21 @@ class CrateDialect_psycopg(CrateDialect):
                 opts["sslrootcert"] = certifi.where()
         return [], opts
 
+    def _check_client_timeout_supported(self):
+        if not self.is_async:
+            raise ArgumentError(
+                "client_timeout is only available with create_async_engine(). "
+                "With create_engine(), use connect_timeout, and tcp_user_timeout on Linux."
+            )
+
+    def _apply_client_timeout(self, cparams, client_timeout):
+        self._check_client_timeout_supported()
+        return cparams
+
     def connect(self, *cargs, **cparams):
+        client_timeout = _parse_client_timeout(cparams.pop("client_timeout", None))
+        if client_timeout is not None:
+            cparams = self._apply_client_timeout(cparams, client_timeout)
         return default.DefaultDialect.connect(self, *cargs, **cparams)
 
     def on_connect(self):
@@ -407,17 +420,15 @@ class CrateDialectAsync_psycopg(CrateDialect_psycopg):
         _import_psycopg()
         return PGDialectAsync_psycopg.import_dbapi()
 
-    def create_connect_args(self, url):
-        cargs, opts = super().create_connect_args(url)
-
-        client_timeout = opts.pop("client_timeout", None)
-        if client_timeout:
-            opts["async_creator_fn"] = functools.partial(
+    def _apply_client_timeout(self, cparams, client_timeout):
+        return {
+            **cparams,
+            "async_creator_fn": functools.partial(
                 _psycopg_timeout.connect,
                 client_timeout=client_timeout,
                 host_cooldown=self._host_cooldown,
-            )
-        return cargs, opts
+            ),
+        }
 
     def get_driver_connection(self, connection):
         return connection._connection

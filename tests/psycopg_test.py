@@ -163,14 +163,17 @@ def test_client_timeout_is_async_only():
         connect_args("crate+psycopg://crate@localhost/doc?client_timeout=5")
 
 
+def test_client_timeout_in_connect_args_is_async_only():
+    """`create_engine()` passes `connect_args` on to `dialect.connect()`."""
+    dialect = sa.create_engine("crate+psycopg://").dialect
+    with pytest.raises(sa.exc.ArgumentError, match="create_async_engine"):
+        dialect.connect(client_timeout=5)
+
+
 def test_client_timeout_zero_is_off():
     assert "client_timeout" not in connect_args("crate+psycopg://?client_timeout=0")
 
 
-def test_insert_bulk_needs_the_http_driver():
-    from sqlalchemy_cratedb.support import insert_bulk
-
-    
 def test_executemany_mode_defaults_to_bulk():
     assert sa.create_engine("crate+psycopg://").dialect.executemany_mode == "bulk"
     engine = sa.create_engine("crate+psycopg://", executemany_mode="loop")

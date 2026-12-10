@@ -6,12 +6,9 @@
   `create_async_engine()`, and needs SQLAlchemy 2.0.44 or later. The
   `executemany_mode` option, `bulk` (default) or `loop`, selects how a
   batch of rows is sent. `insert_bulk` works on it too.
-- Dialect: Added the `client_timeout=<seconds>` URL option to `crate+psycopg://`
-  with `create_async_engine()`. A statement that waits longer is ended on the
-  client: its connection is closed and replaced in the pool, and new connections
-  leave that host out for 30 seconds while other hosts remain. The statement
-  may keep running on the server after `client_timeout` expires. Off by default.
-  It does not apply with a custom `async_creator=`.
+- Dialect: Added the `client_timeout=<seconds>` option to `crate+psycopg://`
+  with `create_async_engine()`. A statement that waits longer fails with
+  `OperationalError` and may keep running on the server.
 
 ## 2026/11/24 0.45.0
 - BREAKING: Dropped support for SQLAlchemy 1.3, which is EOL since 2021.
