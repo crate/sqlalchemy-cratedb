@@ -483,9 +483,11 @@ async def test_connection_stream_uses_a_server_side_cursor(engine):
 @pytest.mark.asyncio
 async def test_session_stream_uses_a_server_side_cursor(engine):
     async with AsyncSession(engine) as session:
-        result = await session.stream(series())
         connection = await session.connection()
-        assert any((await connection.run_sync(open_cursors)).values())
+        before = await connection.run_sync(open_cursors)
+        result = await session.stream(series())
+        new = (await connection.run_sync(open_cursors)).items() - before.items()
+        assert [holdable for _, holdable in new] == [True]
         assert sum([row[0] async for row in result]) == STREAM_SUM
 
 
@@ -510,12 +512,15 @@ async def test_pool_closes_the_cursor_of_an_abandoned_stream(cratedb_service):
     try:
         async with engine.connect() as connection:
             result = await connection.stream(series().execution_options(yield_per=100))
+            name = result._real_result.cursor.name
             async for _ in result:
                 break
         async with engine.connect() as connection:
-            assert await connection.run_sync(open_cursors) == {}
+            assert name not in await connection.run_sync(open_cursors)
     finally:
         await engine.dispose()
+
+
 def async_connect_args(url):
     return create_async_engine(url).dialect.create_connect_args(sa.engine.make_url(url))[1]
 

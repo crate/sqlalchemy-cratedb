@@ -23,6 +23,9 @@ def series(rows=STREAM_ROWS):
 def open_cursors(connection):
     """
     The cursors CrateDB has open, by name, with their `is_holdable` flag.
+
+    CrateDB lists the cursors of every session, so check for a cursor
+    by its name, never for the size of the result.
     """
     query = "SELECT name, is_holdable FROM pg_catalog.pg_cursors"
     return dict(connection.exec_driver_sql(query).all())

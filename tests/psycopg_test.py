@@ -3,6 +3,7 @@ import decimal
 import importlib
 import subprocess
 import sys
+import types
 import uuid
 
 import pytest
@@ -1090,8 +1091,10 @@ def test_stream_results_on_text_uses_a_server_side_cursor(engine):
 
 def test_orm_yield_per_uses_a_server_side_cursor(engine):
     with sa.orm.Session(engine) as session:
+        before = open_cursors(session.connection())
         result = session.execute(series().execution_options(yield_per=5_000))
-        assert any(open_cursors(session.connection()).values())
+        new = open_cursors(session.connection()).items() - before.items()
+        assert [holdable for _, holdable in new] == [True]
         assert [len(partition) for partition in result.partitions()] == [5_000] * 10
 
 
@@ -1132,10 +1135,12 @@ def test_pool_closes_the_cursor_of_an_abandoned_stream(cratedb_service, abandon)
     engine = sa.create_engine(cratedb_service.psycopg_dburi, pool_size=1, max_overflow=0)
     try:
         with engine.connect() as connection:
-            abandon(connection.execute(series().execution_options(yield_per=100)))
-            assert len(open_cursors(connection)) == 1
+            result = connection.execute(series().execution_options(yield_per=100))
+            name = result.cursor.name
+            abandon(result)
+            assert name in open_cursors(connection)
         with engine.connect() as connection:
-            assert open_cursors(connection) == {}
+            assert name not in open_cursors(connection)
     finally:
         engine.dispose()
 

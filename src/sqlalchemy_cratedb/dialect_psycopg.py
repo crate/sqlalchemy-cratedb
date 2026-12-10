@@ -14,8 +14,8 @@ from sqlalchemy.exc import ArgumentError
 from sqlalchemy.pool import AsyncAdaptedQueuePool
 from verlib2 import Version
 
-from .sa_version import SA_2_1, SA_VERSION
 from . import _psycopg_timeout
+from .sa_version import SA_2_1, SA_VERSION
 
 MIN_SQLALCHEMY_VERSION = Version("2.0.44")
 MIN_PSYCOPG_VERSION = Version("3.3.9")
@@ -391,7 +391,7 @@ class CrateDialect_psycopg(CrateDialect):
         try:
             cursor.execute("CLOSE ALL")
         except self.loaded_dbapi.Error:
-            # A broken connection has no cursors left like `CrateDialect`.
+            # The server closes the cursors of a broken connection.
             pass
         finally:
             cursor.close()
