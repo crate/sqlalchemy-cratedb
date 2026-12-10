@@ -33,6 +33,11 @@ page to corresponding topics, about choosing the right chunk sizes, concurrency
 settings, and beyond.
 With `crate+psycopg://`, which has no bulk operations endpoint, it inserts
 each chunk with one `INSERT ... SELECT ... FROM UNNEST(...)` statement.
+If a row of a chunk has a value that does not cast to its column type, or a
+duplicate primary key, CrateDB skips that row and `insert_bulk` raises
+`sqlalchemy.exc.DataError`. The other rows of the chunk are written. On
+`crate://`, a value that does not cast rejects the whole chunk, and a duplicate
+primary key is skipped without an error.
 
 :::{rubric} Synopsis
 :::
