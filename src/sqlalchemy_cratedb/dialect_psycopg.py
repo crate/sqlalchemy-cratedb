@@ -1,5 +1,6 @@
 import datetime as dt
 import functools
+import math
 import os
 import re
 import sys
@@ -9,10 +10,12 @@ import sqlalchemy as sa
 from sqlalchemy import types as sqltypes
 from sqlalchemy.dialects.postgresql.base import PGDialect
 from sqlalchemy.engine import default
+from sqlalchemy.exc import ArgumentError
 from sqlalchemy.pool import AsyncAdaptedQueuePool
 from verlib2 import Version
 
 from .sa_version import SA_2_1, SA_VERSION
+from . import _psycopg_timeout
 
 MIN_SQLALCHEMY_VERSION = Version("2.0.44")
 MIN_PSYCOPG_VERSION = Version("3.3.9")
@@ -28,6 +31,13 @@ if SA_VERSION < MIN_SQLALCHEMY_VERSION:
 from .dialect import UUID, CrateDialect, Date, DateTime  # noqa: E402
 from .dialect import colspecs as crate_colspecs  # noqa: E402
 from .type.geo import Geopoint  # noqa: E402
+
+try:
+    from sqlalchemy.util.concurrency import await_
+except ImportError:  # SQLAlchemy 2.0
+    from sqlalchemy.util.concurrency import await_only as await_
+
+EXECUTEMANY_MODES = ("bulk", "loop")
 
 
 class _Date_psycopg(Date):
@@ -112,6 +122,59 @@ class _QmarkConnection:
         return getattr(self._connection, name)
 
 
+def _pipeline_sync(connection, statement, parameters):
+    import psycopg
+
+    cursors = []
+    try:
+        with connection.pipeline():
+            for row in parameters:
+                cursor = connection.cursor()
+                cursors.append(cursor)
+                try:
+                    cursor.execute(statement, row)
+                except psycopg.Error:
+                    connection.close()
+                    raise
+        return [cursor.rowcount for cursor in cursors]
+    finally:
+        for cursor in cursors:
+            cursor.close()
+
+
+async def _pipeline_async(connection, statement, parameters):
+    import psycopg
+
+    cursors = []
+    try:
+        async with connection.pipeline():
+            for row in parameters:
+                cursor = connection.cursor()
+                cursors.append(cursor)
+                try:
+                    await cursor.execute(statement, row)
+                except psycopg.Error:
+                    await connection.close()
+                    raise
+        return [cursor.rowcount for cursor in cursors]
+    finally:
+        for cursor in cursors:
+            await cursor.close()
+
+
+def _set_batch_result(context, counts):
+    """
+    Store the per-row counts of a batch as `crate://` does: `last_result` holds
+    `{"rowcount": n}` per row, -2 for a failed row, and `rowcount` is the sum of
+    the other rows, or -1 if every row failed.
+    """
+    if context is None:
+        return
+    context.last_result = [{"rowcount": n if n >= 0 else -2} for n in counts]
+    succeeded = [n for n in counts if n >= 0]
+    context._rowcount = sum(succeeded) if succeeded else -1
+
+
 def _import_psycopg():
     import psycopg
 
@@ -124,10 +187,36 @@ def _import_psycopg():
     return psycopg
 
 
+def _check_executemany_mode(value):
+    if value not in EXECUTEMANY_MODES:
+        raise ValueError(
+            f"executemany_mode={value!r} is not supported, "
+            f"use one of {', '.join(repr(mode) for mode in EXECUTEMANY_MODES)}"
+        )
+    return value
+
+
 def _parse_prepare_threshold(value):
     if value is None or str(value).lower() == "none":
         return None
     return int(value)
+
+
+def _parse_client_timeout(value):
+    """
+    `client_timeout` in seconds. `None` and 0 leave it off.
+    """
+    if value is None:
+        return None
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        raise ArgumentError(f"client_timeout must be a number of seconds, got {value!r}") from None
+    if not math.isfinite(seconds):
+        raise ArgumentError(f"client_timeout must be a finite number, got {value!r}")
+    if seconds < 0:
+        raise ArgumentError(f"client_timeout must not be negative, got {value!r}")
+    return seconds or None
 
 
 def _libpq_root_cert_configured():
@@ -198,6 +287,12 @@ class CrateDialect_psycopg(CrateDialect):
     # crate/crate#17489
     dbapi_exception_translation_map = {"InternalError_": "ProgrammingError"}
 
+    _insert_bulk_unnest = True
+
+    def __init__(self, executemany_mode="bulk", **kwargs):
+        super().__init__(**kwargs)
+        self.executemany_mode = _check_executemany_mode(executemany_mode)
+
     @classmethod
     def import_dbapi(cls):
         return _import_psycopg()
@@ -213,6 +308,9 @@ class CrateDialect_psycopg(CrateDialect):
         opts.update(url.query)
         opts.pop("schema", None)
 
+        if "executemany_mode" in opts:
+            self.executemany_mode = _check_executemany_mode(opts.pop("executemany_mode"))
+
         hosts, ports = PGDialect._split_multihost_from_url(self, url)
         if hosts:
             opts["host"] = ",".join(hosts)
@@ -227,6 +325,11 @@ class CrateDialect_psycopg(CrateDialect):
         opts["prepare_threshold"] = _parse_prepare_threshold(opts.get("prepare_threshold"))
         opts.setdefault("connect_timeout", 10)
 
+        client_timeout = _parse_client_timeout(opts.pop("client_timeout", None))
+        if client_timeout is not None:
+            self._check_client_timeout_supported()
+            opts["client_timeout"] = client_timeout
+
         if (
             opts.get("sslmode") in ("verify-ca", "verify-full")
             and "sslrootcert" not in opts
@@ -240,7 +343,21 @@ class CrateDialect_psycopg(CrateDialect):
                 opts["sslrootcert"] = certifi.where()
         return [], opts
 
+    def _check_client_timeout_supported(self):
+        if not self.is_async:
+            raise ArgumentError(
+                "client_timeout is only available with create_async_engine(). "
+                "With create_engine(), use connect_timeout, and tcp_user_timeout on Linux."
+            )
+
+    def _apply_client_timeout(self, cparams, client_timeout):
+        self._check_client_timeout_supported()
+        return cparams
+
     def connect(self, *cargs, **cparams):
+        client_timeout = _parse_client_timeout(cparams.pop("client_timeout", None))
+        if client_timeout is not None:
+            cparams = self._apply_client_timeout(cparams, client_timeout)
         return default.DefaultDialect.connect(self, *cargs, **cparams)
 
     def on_connect(self):
@@ -285,15 +402,36 @@ class CrateDialect_psycopg(CrateDialect):
         return False
 
     def do_executemany(self, cursor, statement, parameters, context=None):
-        # CrateDB bug: in psycopg's `executemany()`, a failed row is answered
-        # with an update count psycopg cannot read, and the row is lost silently.
-        # crate/crate#20593
-        rowcount = 0
-        for row in parameters:
-            cursor.execute(statement, row)
-            rowcount += max(cursor.rowcount, 0)
-        if context is not None:
-            context._rowcount = rowcount
+        # psycopg's own `executemany()` is never used:
+        # - CrateDB answers a failed row of a batch with the update count -3, as
+        #   documented (crate/crate#20715). psycopg reads it as an unknown count,
+        #   and the row is dropped without an error.
+        # - with `returning=True`, psycopg sends `Flush`, which CrateDB before
+        #   6.5.2 does not answer after a bind error, and the connection hangs.
+        #   crate/crate#20633
+        if self.executemany_mode == "loop":
+            # One statement per row, so a key that matches nothing counts 0, not
+            # -2 as in a bulk operation.
+            counts = []
+            for row in parameters:
+                cursor.execute(statement, row)
+                counts.append(cursor.rowcount)
+        else:
+            counts = self._executemany_pipeline(cursor, statement, parameters)
+        _set_batch_result(context, counts)
+
+    def _executemany_pipeline(self, cursor, statement, parameters):
+        """
+        Send every row in one pipeline with a single `Sync`, and read the
+        count of each row. CrateDB runs the rows as one bulk operation, as
+        `bulk_parameters` on `crate://`: a failed row does not stop the others,
+        and psycopg reports its count as -1. pgwire does not send the error
+        message of a failed row.
+        """
+        if self.is_async:
+            connection = cursor._cursor.connection
+            return await_(_pipeline_async(connection, statement, parameters))
+        return _pipeline_sync(cursor.connection, statement, parameters)
 
     def _get_default_schema_name(self, connection):
         return connection.exec_driver_sql("SELECT current_schema()").scalar()
@@ -322,12 +460,26 @@ class CrateDialectAsync_psycopg(CrateDialect_psycopg):
     supports_statement_cache = True
     poolclass = AsyncAdaptedQueuePool
 
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self._host_cooldown = _psycopg_timeout.HostCooldown()
+
     @classmethod
     def import_dbapi(cls):
         from sqlalchemy.dialects.postgresql.psycopg import PGDialectAsync_psycopg
 
         _import_psycopg()
         return PGDialectAsync_psycopg.import_dbapi()
+
+    def _apply_client_timeout(self, cparams, client_timeout):
+        return {
+            **cparams,
+            "async_creator_fn": functools.partial(
+                _psycopg_timeout.connect,
+                client_timeout=client_timeout,
+                host_cooldown=self._host_cooldown,
+            ),
+        }
 
     def get_driver_connection(self, connection):
         return connection._connection
