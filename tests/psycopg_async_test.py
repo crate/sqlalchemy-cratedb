@@ -123,6 +123,25 @@ async def test_pool_pre_ping_replaces_a_closed_connection(cratedb_service):
 
 
 @pytest.mark.asyncio
+async def test_schema_from_url_query(cratedb_service, http):
+    url = cratedb_service.psycopg_dburi.removesuffix("/doc") + "?schema=sensors"
+    engine = create_async_engine(url)
+    metadata = sa.MetaData()
+    sa.Table("readings", metadata, sa.Column("id", sa.Integer))
+    try:
+        async with engine.connect() as connection:
+            await connection.run_sync(metadata.create_all)
+            assert await connection.run_sync(lambda c: sa.inspect(c).has_table("readings"))
+            await connection.run_sync(metadata.create_all)
+        assert engine.dialect.default_schema_name == "sensors"
+        assert "readings" in sa.inspect(http).get_table_names(schema="sensors")
+    finally:
+        async with engine.connect() as connection:
+            await connection.run_sync(metadata.drop_all, checkfirst=True)
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
 async def test_create_all_and_reflection(engine, http):
     metadata = sa.MetaData()
     table = sa.Table(

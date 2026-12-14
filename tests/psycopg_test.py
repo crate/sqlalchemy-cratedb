@@ -98,8 +98,22 @@ def test_connect_args_several_hosts(query, hosts, ports):
     assert opts.get("port") == ports
 
 
-def test_connect_args_schema_is_not_sent_to_psycopg():
-    assert "schema" not in connect_args("crate+psycopg://crate@localhost/doc?schema=sensors")
+@pytest.mark.parametrize(
+    "url",
+    [
+        "crate+psycopg://crate@localhost?schema=sensors",
+        "crate+psycopg://crate@localhost/sensors?schema=sensors",
+    ],
+)
+def test_connect_args_schema_selects_the_database(url):
+    opts = connect_args(url)
+    assert opts["dbname"] == "sensors"
+    assert "schema" not in opts
+
+
+def test_connect_args_schema_and_other_database_are_refused():
+    with pytest.raises(sa.exc.ArgumentError, match="'doc'.*'sensors'.*/sensors"):
+        connect_args("crate+psycopg://crate@localhost/doc?schema=sensors")
 
 
 @pytest.fixture
@@ -1018,13 +1032,20 @@ def test_reflection_matches_http(engine, http):
             metadata.drop_all(connection)
 
 
-def test_schema_from_url_query(cratedb_service):
-    url = sa.engine.make_url(cratedb_service.psycopg_dburi).update_query_dict({"schema": "sys"})
+def test_schema_from_url_query(cratedb_service, http):
+    url = cratedb_service.psycopg_dburi.removesuffix("/doc") + "?schema=sensors"
     engine = sa.create_engine(url)
+    metadata = sa.MetaData()
+    sa.Table("readings", metadata, sa.Column("id", sa.Integer))
     try:
-        with engine.connect() as connection:
-            assert "nodes" in sa.inspect(connection).get_table_names()
+        metadata.create_all(engine)
+        assert engine.dialect.default_schema_name == "sensors"
+        assert "readings" in sa.inspect(http).get_table_names(schema="sensors")
+        assert sa.inspect(engine).has_table("readings")
+        assert "readings" in sa.inspect(engine).get_table_names()
+        metadata.create_all(engine)
     finally:
+        metadata.drop_all(engine, checkfirst=True)
         engine.dispose()
 
 

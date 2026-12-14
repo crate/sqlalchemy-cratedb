@@ -54,7 +54,10 @@ driver has no asyncio support, and the error message points to
   port 4200.
 - The user defaults to `crate`.
 - The database name of the URL is the default schema of the connection.
-  It defaults to `doc`.
+  It defaults to `doc`. `?schema=sensors` does the same as the database path
+  `/sensors`, so a `crate://` URL with `?schema=` keeps its schema. A URL
+  that names two different schemas, such as `/doc?schema=sensors`, raises
+  an `ArgumentError`.
 - Connections always run in autocommit mode, also when they come from
   `creator=` or `async_creator=`.
 
@@ -290,6 +293,8 @@ It works with `create_engine()` too, with `connection.execution_options(yield_pe
 | `NaN` and `Infinity` in `REAL` and `DOUBLE` columns | stored as `NULL` | stored as they are |
 | Error text | starts with the exception name, such as `SQLParseException[...]` | the message only |
 | Driver options | crate-python's, such as `error_trace`, `time_zone`, `timeout` | libpq's, such as `connect_timeout`, `sslmode` |
+| Default schema | `?schema=sensors` | `/sensors` or `?schema=sensors` |
+| `dialect.default_schema_name` | always `doc` | the schema of the connection |
 | Several servers | `connect_args={"servers": [...]}` | `?host=a:5432&host=b:5432` |
 | Statement timeout on the client | `timeout` | `client_timeout`, asyncio only |
 | `dialect.server_version_info` | lowest version in the cluster | version of the node connected to |
