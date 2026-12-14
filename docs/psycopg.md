@@ -189,14 +189,16 @@ asyncpg's `command_timeout`.
 ## Cancellation
 
 Cancelling an asyncio task stops its statement on the server too, for example
-with `asyncio.timeout()` or `asyncio.wait_for()`. The task ends with
-`CancelledError`, or `TimeoutError` from `asyncio.timeout()`, and the
-connection is closed and replaced in the pool.
+with `asyncio.wait_for()`, or `asyncio.timeout()` on Python 3.11 or later. The
+task ends with `CancelledError`, or `TimeoutError` when a timeout cancelled it,
+and the connection is closed and replaced in the pool.
 
 ```python
-async with asyncio.timeout(5):
+async def query():
     async with engine.connect() as connection:
         await connection.execute(sa.text("SELECT ..."))
+
+await asyncio.wait_for(query(), timeout=5)
 ```
 
 ## Batches
@@ -212,9 +214,9 @@ result.context.last_result       # [{"rowcount": 1}, {"rowcount": -2}, ...]
 ```
 
 `-2` marks a parameter set that failed, for example by violating a `CHECK`
-constraint. The other sets are applied. Over the PostgreSQL wire protocol the
-reason of the failure is not available. If every set failed, `rowcount` is
-`-1`.
+constraint, and also a set whose primary key matches no row. The other sets
+are applied. Over the PostgreSQL wire protocol the reason is not available, so
+the two cases look the same. If every set reports `-2`, `rowcount` is `-1`.
 
 CrateDB runs a batch as one [bulk operation][CrateDB bulk request errors]: it
 answers a failed parameter set with the row count `-3`, and goes on with the
@@ -301,7 +303,7 @@ Each one goes away when the issue it waits for is resolved.
 |---|---|---|
 | Errors with SQLSTATE `XX000` are raised as `ProgrammingError`, not `InternalError` | CrateDB sends many errors, such as constraint violations and cast errors, with the generic SQLSTATE `XX000`. `crate://` raises `ProgrammingError` for them | [crate/crate#17489] |
 | `prepare_threshold=None` by default: psycopg does not prepare statements on the server | A prepared `DROP TABLE`, `ALTER TABLE` or `INSERT` keeps using the table it was prepared against after the table is recreated | [crate/crate#20311] |
-| Batches run in a pipeline with one `Sync`, never through psycopg's `executemany()` | psycopg's `executemany()` hangs with `returning=True` after a bind error | [crate/crate#20633], fixed in CrateDB 6.5.2 |
+| Batches run in a pipeline with one `Sync`, never through psycopg's `executemany()` | CrateDB answers a failed set with the row count `-3`, which psycopg's `executemany()` drops without an error. Before CrateDB 6.5.2, it also hung with `returning=True` after a bind error | Stays: `-3` is CrateDB's [documented bulk behaviour][CrateDB bulk request errors]. Only the hang is fixed, in CrateDB 6.5.2 ([crate/crate#20633]) |
 | psycopg 3.3.9 or later is required | CrateDB reports a cancelled statement with SQLSTATE `XX000`, not `57014`. psycopg below 3.3.9 then raises `InternalError` instead of `CancelledError` | CrateDB sending `57014` for a cancelled statement |
 | The reflection queries have their `?` placeholders rewritten to `%s` | The reflection queries of `CrateDialect` are written for the HTTP driver's parameter style | The reflection queries using SQLAlchemy bind parameters |
 | `client_timeout` overrides psycopg's internal `AsyncConnection.wait()`. It is used only when `client_timeout` is set | libpq has no client-side statement timeout | A client-side statement timeout in psycopg |
