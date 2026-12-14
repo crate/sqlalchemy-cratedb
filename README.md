@@ -16,12 +16,21 @@
 The [SQLAlchemy] dialect for [CrateDB], based on the HTTP-based DBAPI client
 library [crate-python].
 
+For SQLAlchemy's asyncio extension, the experimental `crate+psycopg://` dialect
+connects over the PostgreSQL wire protocol with [psycopg] 3. See
+[asyncio and the PostgreSQL wire protocol].
+
 ## Installation
 
 The package is available from [PyPI] at [sqlalchemy-cratedb]. 
 To install the most recent version, run:
 ```shell
 pip install --upgrade sqlalchemy-cratedb
+```
+
+For `crate+psycopg://` and asyncio, install the `psycopg` extra:
+```shell
+pip install --upgrade 'sqlalchemy-cratedb[psycopg]'
 ```
 
 ## Documentation and help
@@ -40,8 +49,10 @@ The SQLAlchemy dialect for CrateDB is an open source project, and is
 appreciate contributions of any kind.
 
 
+[asyncio and the PostgreSQL wire protocol]: https://cratedb.com/docs/sqlalchemy-cratedb/psycopg.html
 [CrateDB]: https://github.com/crate/crate
 [crate-python]: https://github.com/crate/crate-python
+[psycopg]: https://www.psycopg.org/psycopg3/
 [SQLAlchemy]: https://www.sqlalchemy.org
 [sqlalchemy-cratedb]: https://pypi.org/project/sqlalchemy-cratedb/
 [PyPI]: https://pypi.org/
