@@ -52,6 +52,16 @@ class SqlAlchemyCompilerTest(ParametrizedTestCase, ExtraAssertions):
 
         self.update = Update(self.mytable).where(text("name=:name"))
 
+    def test_leading_underscore_quoting_is_local_to_cratedb(self):
+        statement = sa.select(sa.column("x").label("_abc"))
+
+        self.assertEqual(
+            str(statement.compile(dialect=self.crate_engine.dialect)), 'SELECT x AS "_abc"'
+        )
+        self.assertEqual(
+            str(statement.compile(dialect=self.sqlite_engine.dialect)), "SELECT x AS _abc"
+        )
+
     def test_sqlite_update_not_rewritten(self):
         clauseelement, multiparams, params = crate_before_execute(
             self.sqlite_engine, self.update, [], {"name": "crate"}
