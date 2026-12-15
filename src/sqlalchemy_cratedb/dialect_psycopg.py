@@ -306,7 +306,15 @@ class CrateDialect_psycopg(CrateDialect):
         if "port" in opts:
             opts["port"] = int(opts["port"])
         opts.update(url.query)
-        opts.pop("schema", None)
+        schema = opts.pop("schema", None)
+        if schema is not None:
+            if opts.get("dbname", schema) != schema:
+                raise ArgumentError(
+                    f"The URL names the database {opts['dbname']!r} and the schema {schema!r}. "
+                    f"On crate+psycopg://, the database is the schema: remove ?schema= "
+                    f"or use the database path /{schema}."
+                )
+            opts["dbname"] = schema
 
         if "executemany_mode" in opts:
             self.executemany_mode = _check_executemany_mode(opts.pop("executemany_mode"))
@@ -435,6 +443,9 @@ class CrateDialect_psycopg(CrateDialect):
 
     def _get_default_schema_name(self, connection):
         return connection.exec_driver_sql("SELECT current_schema()").scalar()
+
+    def _get_effective_schema_name(self, connection):
+        return None
 
     def _get_server_version_info(self, connection):
         info = connection.connection.driver_connection.info
