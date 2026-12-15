@@ -529,6 +529,11 @@ class CrateIdentifierPreparer(sa.sql.compiler.IdentifierPreparer):
     Define CrateDB's reserved words to be quoted properly.
     """
 
+    # Currently, our SQL parser doesn't support unquoted column names that
+    # start with _. Adding it here causes sqlalchemy to quote such columns.
+    illegal_initial_characters = sa.sql.compiler.IdentifierPreparer.illegal_initial_characters | {
+        "_"
+    }
     reserved_words = set(list(POSTGRESQL_RESERVED_WORDS) + CRATEDB_RESERVED_WORDS)
 
     def _unquote_identifier(self, value):

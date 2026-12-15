@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- Dialect: Fixed CrateDB engine creation changing how other SQLAlchemy dialects
+  quote identifiers that start with an underscore.
 - Dialect: Added the experimental `crate+psycopg://` dialect over the PostgreSQL 
   wire protocol with psycopg 3. It works with `create_engine()` and 
   `create_async_engine()`, and needs SQLAlchemy 2.0.44 or later. The

@@ -289,10 +289,6 @@ class CrateDialect(default.DefaultDialect):
         self._json_deserializer = lambda x: x
         self._json_serializer = lambda x: x
 
-        # Currently, our SQL parser doesn't support unquoted column names that
-        # start with _. Adding it here causes sqlalchemy to quote such columns.
-        self.identifier_preparer.illegal_initial_characters.add("_")
-
     def get_isolation_level_values(self, dbapi_conn):
         return ()
 
