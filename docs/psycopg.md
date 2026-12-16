@@ -299,6 +299,14 @@ It works with `create_engine()` too, with `connection.execution_options(yield_pe
 | Statement timeout on the client | `timeout` | `client_timeout`, asyncio only |
 | `dialect.server_version_info` | lowest version in the cluster | version of the node connected to |
 
+## Known limitations
+
+- CrateDB before 6.4.7, and CrateDB 6.5.0, do not escape `"` and `\` in
+  array elements sent over the PostgreSQL wire protocol. A `TEXT[]` value
+  such as `['x","y']` then reads back as `['x', 'y']`. The stored data is
+  correct. Upgrade CrateDB, or read such values through `crate://`. See
+  [crate/crate#20436].
+
 ## Workarounds
 
 The dialect works around a few differences between CrateDB and PostgreSQL.
@@ -319,6 +327,7 @@ Each one goes away when the issue it waits for is resolved.
 [crate/crate#17489]: https://github.com/crate/crate/issues/17489
 [crate/crate#20311]: https://github.com/crate/crate/issues/20311
 [crate/crate#20633]: https://github.com/crate/crate/issues/20633
+[crate/crate#20436]: https://github.com/crate/crate/pull/20436
 [libpq connection parameters]: https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-PARAMKEYWORDS
 [PostgreSQL wire protocol]: https://cratedb.com/docs/crate/reference/en/latest/interfaces/postgres.html
 [psycopg 3]: https://www.psycopg.org/psycopg3/
