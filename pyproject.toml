@@ -222,9 +222,11 @@ ini_options.python_files = [
 ]
 ini_options.addopts = """
   -rfEXs -p pytester --strict-markers --verbosity=3
+  -m "not failover"
   --cov --cov-report=term-missing --cov-report=xml
   """
 ini_options.markers = [
+  "failover: freezes or kills one of several CrateDB nodes, deselected by default",
   "http_only: checks behavior of the HTTP driver, skipped with CRATEDB_DRIVER=psycopg",
 ]
 ini_options.asyncio_mode = "strict"
