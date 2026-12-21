@@ -20,15 +20,19 @@
 # software solely pursuant to the terms of the relevant commercial agreement.
 
 
+import datetime as dt
+from decimal import Decimal
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
 
+import pytest
 import sqlalchemy as sa
 from crate.client.cursor import Cursor
 from sqlalchemy.orm import Session, declarative_base
 from sqlalchemy.sql import operators
 
 from sqlalchemy_cratedb import ObjectArray
+from sqlalchemy_cratedb.dialect import CrateDialect
 
 fake_cursor = MagicMock(name="fake_cursor")
 FakeCursor = MagicMock(name="FakeCursor", spec=Cursor)
@@ -243,3 +247,101 @@ class SqlAlchemyArrayTypeTest(TestCase):
         except NotImplementedError as e:
             err = e
         self.assertEqual(str(err), "CrateDB doesn't support multidimensional arrays")
+
+
+SEPTEMBER_21_NOON_MS = 1789992000000
+SEPTEMBER_21_NOON = dt.datetime(2026, 9, 21, 12, 0)
+
+
+def bind(type_, value):
+    dialect = CrateDialect()
+    process = type_.dialect_impl(dialect).bind_processor(dialect)
+    return process(value) if process else value
+
+
+def result(type_, value):
+    dialect = CrateDialect()
+    process = type_.dialect_impl(dialect).result_processor(dialect, None)
+    return process(value) if process else value
+
+
+def test_array_bind_converts_each_dimension():
+    type_ = sa.ARRAY(sa.Time, dimensions=2)
+    value = ((dt.time(19, 0, 30), None), ())
+    assert bind(type_, value) == [["19:00:30", None], []]
+
+
+def test_array_bind_keeps_null():
+    assert bind(sa.ARRAY(sa.Time), None) is None
+
+
+def test_array_result_converts_each_dimension():
+    type_ = sa.ARRAY(sa.DateTime, dimensions=2)
+    value = [[SEPTEMBER_21_NOON_MS, None], []]
+    assert result(type_, value) == [[SEPTEMBER_21_NOON, None], []]
+
+
+@pytest.mark.parametrize(
+    "item_type, value, expected",
+    [
+        (sa.DateTime, [SEPTEMBER_21_NOON_MS], (SEPTEMBER_21_NOON,)),
+        (sa.Integer, [3, 1], (3, 1)),
+    ],
+    ids=["DateTime", "Integer"],
+)
+def test_array_result_honors_as_tuple(item_type, value, expected):
+    assert result(sa.ARRAY(item_type, as_tuple=True), value) == expected
+
+
+def test_array_result_keeps_null():
+    assert result(sa.ARRAY(sa.DateTime), None) is None
+
+
+@pytest.fixture
+def engine(cratedb_service):
+    engine = cratedb_service.engine
+    with engine.begin() as connection:
+        connection.exec_driver_sql("DROP TABLE IF EXISTS readings")
+    return engine
+
+
+@pytest.mark.parametrize(
+    "item_type, values",
+    [
+        (sa.DateTime, [dt.datetime(2026, 9, 21, 12, 0, 30, 123000), None]),
+        (sa.Date, [dt.date(2026, 9, 21), None]),
+        (sa.Numeric(10, 2), [Decimal("1.25"), Decimal("-99.90"), None]),
+        (sa.Time, [dt.time(19, 0, 30, 123456), None]),
+    ],
+    ids=["DateTime", "Date", "Numeric", "Time"],
+)
+def test_array_elements_round_trip_as_python_types(engine, item_type, values):
+    table = sa.Table(
+        "readings",
+        sa.MetaData(),
+        sa.Column("id", sa.Integer, primary_key=True),
+        sa.Column("samples", sa.ARRAY(item_type)),
+    )
+    with engine.begin() as connection:
+        table.create(connection)
+        connection.execute(table.insert(), {"id": 1, "samples": values})
+        connection.exec_driver_sql("REFRESH TABLE readings")
+        items = connection.execute(sa.select(table.c.samples)).scalar_one()
+        connection.execute(table.update().values(samples=items))
+        connection.exec_driver_sql("REFRESH TABLE readings")
+        written_back = connection.execute(sa.select(table.c.samples)).scalar_one()
+    assert items == values
+    assert [type(item) for item in items] == [type(value) for value in values]
+    assert written_back == values
+
+
+def test_reflected_array_elements_read_as_python_types(engine):
+    with engine.begin() as connection:
+        connection.exec_driver_sql("CREATE TABLE readings (samples ARRAY(TIMESTAMP))")
+        connection.exec_driver_sql(
+            "INSERT INTO readings (samples) VALUES (['2026-09-21T12:00:00', NULL])"
+        )
+        connection.exec_driver_sql("REFRESH TABLE readings")
+        table = sa.Table("readings", sa.MetaData(), autoload_with=connection)
+        items = connection.execute(sa.select(table.c.samples)).scalar_one()
+    assert items == [SEPTEMBER_21_NOON, None]
