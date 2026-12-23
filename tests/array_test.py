@@ -31,7 +31,7 @@ from crate.client.cursor import Cursor
 from sqlalchemy.orm import Session, declarative_base
 from sqlalchemy.sql import operators
 
-from sqlalchemy_cratedb import ObjectArray
+from sqlalchemy_cratedb import Geopoint, ObjectArray
 from sqlalchemy_cratedb.dialect import CrateDialect
 
 fake_cursor = MagicMock(name="fake_cursor")
@@ -279,6 +279,23 @@ def test_array_result_converts_each_dimension():
     type_ = sa.ARRAY(sa.DateTime, dimensions=2)
     value = [[SEPTEMBER_21_NOON_MS, None], []]
     assert result(type_, value) == [[SEPTEMBER_21_NOON, None], []]
+
+
+@pytest.mark.parametrize(
+    "process, item_type, value",
+    [
+        (result, sa.DateTime, [[SEPTEMBER_21_NOON_MS, None]]),
+        (bind, sa.Time, [[dt.time(19, 0, 30)]]),
+    ],
+    ids=["result", "bind"],
+)
+def test_array_nested_without_dimensions_asks_for_them(process, item_type, value):
+    with pytest.raises(ValueError, match="declare the column with `dimensions`"):
+        process(sa.ARRAY(item_type), value)
+
+
+def test_array_result_converts_list_valued_items():
+    assert result(sa.ARRAY(Geopoint), [[13.5, 52.5], None]) == [(13.5, 52.5), None]
 
 
 @pytest.mark.parametrize(
