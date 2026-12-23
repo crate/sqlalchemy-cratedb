@@ -200,7 +200,50 @@ class Numeric(sqltypes.Numeric):
         return None
 
 
+class Array(sqltypes.ARRAY):
+    """
+    Converts each element with the bind and result processors of its item type,
+    which the generic `ARRAY` skips.
+    """
+
+    def bind_processor(self, dialect):
+        item_process = self.item_type.dialect_impl(dialect).bind_processor(dialect)
+        return self._process_items(item_process, list)
+
+    def result_processor(self, dialect, coltype):
+        item_process = self.item_type.dialect_impl(dialect).result_processor(dialect, coltype)
+        return self._process_items(item_process, tuple if self.as_tuple else list)
+
+    def _process_items(self, item_process, collection):
+        if item_process is None and collection is list:
+            return None
+        item_type = self.item_type
+
+        def convert(item):
+            try:
+                return item_process(item)
+            except (AssertionError, AttributeError, TypeError, ValueError) as exc:
+                if isinstance(item, list):
+                    raise ValueError(
+                        f"ARRAY({item_type!r}) cannot convert the nested array {item!r}, "
+                        "declare the column with `dimensions` set to its depth"
+                    ) from exc
+                raise
+
+        def process(value, dimensions=self.dimensions or 1):
+            if value is None:
+                return None
+            if dimensions > 1:
+                return collection(process(item, dimensions - 1) for item in value)
+            if item_process is None:
+                return collection(value)
+            return collection(convert(item) for item in value)
+
+        return process
+
+
 colspecs = {
+    sqltypes.ARRAY: Array,
     sqltypes.Date: Date,
     sqltypes.DateTime: DateTime,
     sqltypes.TIMESTAMP: DateTime,

@@ -76,6 +76,15 @@ def test_native_uuid_round_trips_null(engine):
         assert connection.execute(sa.select(table.c.id)).scalar() is None
 
 
+def test_native_uuid_array_round_trips(engine):
+    table = sa.Table("uuids", sa.MetaData(), sa.Column("ids", sa.ARRAY(sa.UUID())))
+    with engine.begin() as connection:
+        table.create(connection)
+        connection.execute(table.insert().values(ids=[VALUE, None]))
+        connection.exec_driver_sql("REFRESH TABLE uuids")
+        assert connection.execute(sa.select(table.c.ids)).scalar() == [VALUE, None]
+
+
 def test_reflected_uuid_column_is_native_uuid(engine):
     with engine.begin() as connection:
         connection.exec_driver_sql("CREATE TABLE uuids (id UUID, ids ARRAY(UUID))")

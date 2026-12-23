@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+- Fix: `ARRAY` columns convert their elements like a single value of the
+  item type. `ARRAY(DateTime)` reads `datetime` values instead of epoch
+  milliseconds, and `ARRAY(Time)` and `ARRAY(UUID)` values can be written
+  on `crate+psycopg://`
+
 ## 2026/12/16 0.46.0
 - Dialect: Added the experimental `crate+psycopg://` dialect over the PostgreSQL 
   wire protocol with psycopg 3. It works with `create_engine()` and 
