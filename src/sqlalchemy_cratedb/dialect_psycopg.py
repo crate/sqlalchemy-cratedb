@@ -458,6 +458,14 @@ class CrateDialect_psycopg(CrateDialect):
     def get_view_names(self, connection, schema=None, **kw):
         return super().get_view_names(_QmarkConnection(connection), schema=schema, **kw)
 
+    def has_table(self, connection, table_name, schema=None, **kw):
+        return super().has_table(_QmarkConnection(connection), table_name, schema=schema, **kw)
+
+    def get_view_definition(self, connection, view_name, schema=None, **kw):
+        return super().get_view_definition(
+            _QmarkConnection(connection), view_name, schema=schema, **kw
+        )
+
     def get_columns(self, connection, table_name, schema=None, **kw):
         return super().get_columns(_QmarkConnection(connection), table_name, schema=schema, **kw)
 

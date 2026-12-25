@@ -176,13 +176,18 @@ class SqlAlchemyDialectTest(TestCase):
             [("id", False), ("code", False), ("x", True)],
         )
         in_("is_nullable", self.executed_statement)
+        in_("ORDER BY ordinal_position", self.executed_statement)
 
     def test_get_columns_nullable_text(self):
         """
         CrateDB after 6.0 reports `is_nullable` as `'YES'` / `'NO'` text.
         """
         self.init_mock(
-            return_value=[["id", "integer", "NO"], ["code", "integer", "NO"], ["x", "text", "YES"]]
+            return_value=[
+                ["id", "integer", None, "NO"],
+                ["code", "integer", None, "NO"],
+                ["x", "text", None, "YES"],
+            ]
         )
         self.fake_cursor.description = COLUMNS_DESCRIPTION
         insp = inspect(self.session.bind)
@@ -192,7 +197,6 @@ class SqlAlchemyDialectTest(TestCase):
             [("id", False), ("code", False), ("x", True)],
         )
 
-    @skipIf(SA_VERSION < SA_1_4, "Inspector.has_table only available on SQLAlchemy>=1.4")
     def test_has_table(self):
         self.init_mock(return_value=[["foo"], ["bar"]])
         insp = inspect(self.session.bind)
@@ -204,7 +208,6 @@ class SqlAlchemyDialectTest(TestCase):
             "AND table_type IN ('BASE TABLE', 'VIEW')",
         )
 
-    @skipIf(SA_VERSION < SA_1_4, "Inspector.has_table only available on SQLAlchemy>=1.4")
     def test_has_table_view(self):
         # Not a base table, but a view.
         self.fake_cursor.rowcount = 1
@@ -273,15 +276,16 @@ class SqlAlchemyDialectUrlSchemaTest(TestCase):
         eq_(inspect(self.engine).get_pk_constraint("t")["constrained_columns"], ["id"])
         eq_(self.parameters[-1], ("t", "sales"))
 
+    def test_view_schema(self):
+        self.fake_cursor.fetchall = MagicMock(return_value=[["v"]])
+        self.fake_cursor.fetchone = MagicMock(return_value=["SELECT 1"])
+        inspector = inspect(self.engine)
+        is_true(inspector.has_table("v"))
+        eq_(self.parameters[-1], ("sales", "v"))
+        eq_(inspector.get_view_definition("v"), "SELECT 1")
+        eq_(self.parameters[-1], ("v", "sales"))
+
     def test_explicit_schema_wins(self):
         self.fake_cursor.fetchall = MagicMock(return_value=[["id"]])
         inspect(self.engine).get_pk_constraint("t", schema="other")
         eq_(self.parameters[-1], ("t", "other"))
-
-
-    def test_get_columns_nullable_yes_no_text(self):
-        self.fake_cursor.fetchall = MagicMock(
-            return_value=[["id", "integer", None, "NO"], ["x", "text", None, "YES"]]
-        )
-        columns = inspect(self.engine).get_columns("t")
-        eq_([c["nullable"] for c in columns], [False, True])

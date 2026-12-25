@@ -489,26 +489,22 @@ class CrateDialect(default.DefaultDialect):
 
     @reflection.cache
     def get_table_names(self, connection, schema=None, **kw):
-        if schema is None:
-            schema = self._get_effective_schema_name(connection)
         cursor = connection.exec_driver_sql(
             "SELECT table_name FROM information_schema.tables "
             "WHERE {0} = ? "
             "AND table_type = 'BASE TABLE' "
             "ORDER BY table_name ASC, {0} ASC".format(self.schema_column),
-            (schema or self.default_schema_name,),
+            (self._reflection_schema(connection, schema),),
         )
         return [row[0] for row in cursor.fetchall()]
 
     @reflection.cache
     def get_view_names(self, connection, schema=None, **kw):
-        if schema is None:
-            schema = self._get_effective_schema_name(connection)
         cursor = connection.exec_driver_sql(
             "SELECT table_name FROM information_schema.views "
             "WHERE {0} = ? "
             "ORDER BY table_name ASC, {0} ASC".format(self.schema_column),
-            (schema or self.default_schema_name,),
+            (self._reflection_schema(connection, schema),),
         )
         return [row[0] for row in cursor.fetchall()]
 
@@ -625,7 +621,9 @@ class CrateDialect(default.DefaultDialect):
         The schema to reflect: the explicit argument, else the URL's `schema`
         query parameter that `get_table_names` lists from, else the default.
         """
-        return schema or self._get_effective_schema_name(connection) or self.default_schema_name
+        if schema is None:
+            schema = self._get_effective_schema_name(connection)
+        return schema or self.default_schema_name
 
     def _resolve_type(self, type_):
         resolved = self._lookup_type(type_)
