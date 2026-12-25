@@ -49,9 +49,9 @@ def test_reflected_geo_column_resolves_to_the_geo_type():
 @pytest.mark.parametrize(
     ("row", "rendered"),
     [
-        (("c", "character", 5), "c CHAR(5)"),
-        (("c", "text", 10), "c VARCHAR(10)"),
-        (("c", "text", None), "c VARCHAR"),
+        (("c", "character", 5, True), "c CHAR(5)"),
+        (("c", "text", 10, True), "c VARCHAR(10)"),
+        (("c", "text", None, True), "c VARCHAR"),
     ],
 )
 def test_reflected_string_column_keeps_its_length(row, rendered):
@@ -150,7 +150,7 @@ def test_unresolved_type_prints_its_crate_type_name():
 
 def test_reflected_unknown_type_warns_with_the_column_name():
     with pytest.warns(sa.exc.SAWarning, match="type '{0}' of column 'c'".format(UNRESOLVABLE)):
-        column = CrateDialect()._create_column_info(("c", UNRESOLVABLE, None))
+        column = CrateDialect()._create_column_info(("c", UNRESOLVABLE, None, True))
     assert isinstance(column["type"], sqltypes.NullType)
 
 
@@ -199,3 +199,27 @@ def test_ip_column_stores_ipaddress_objects(cratedb_service):
         connection.exec_driver_sql("REFRESH TABLE ip_addresses")
         stored = connection.execute(sa.select(table.c.address)).scalars().all()
     assert sorted(stored) == ["10.0.0.1", "10.0.0.2", "::1"]
+
+
+def test_get_columns_nullable_live(cratedb_service):
+    """
+    Primary key and `NOT NULL` columns reflect as not nullable on a real server,
+    whichever type the server reports `information_schema.columns.is_nullable` as.
+    """
+    engine = cratedb_service.engine
+    with engine.begin() as conn:
+        conn.exec_driver_sql("DROP TABLE IF EXISTS testdrive.nullable_reflection")
+        conn.exec_driver_sql(
+            "CREATE TABLE testdrive.nullable_reflection "
+            "(id INT PRIMARY KEY, code INT NOT NULL, x TEXT)"
+        )
+    try:
+        columns = sa.inspect(engine).get_columns("nullable_reflection", schema="testdrive")
+        assert [(c["name"], c["nullable"]) for c in columns] == [
+            ("id", False),
+            ("code", False),
+            ("x", True),
+        ]
+    finally:
+        with engine.begin() as conn:
+            conn.exec_driver_sql("DROP TABLE IF EXISTS testdrive.nullable_reflection")
