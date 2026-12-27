@@ -31,6 +31,13 @@ The `insert_bulk` utility provides efficient bulk data transfers when using
 dataframe libraries like pandas and Dask. {ref}`dataframe` dedicates a whole
 page to corresponding topics, about choosing the right chunk sizes, concurrency
 settings, and beyond.
+With `crate+psycopg://`, which has no bulk operations endpoint, it inserts
+each chunk with one `INSERT ... SELECT ... FROM UNNEST(...)` statement.
+If a row of a chunk has a value that does not cast to its column type, or a
+duplicate primary key, CrateDB skips that row and `insert_bulk` raises
+`sqlalchemy.exc.DataError`. The other rows of the chunk are written. On
+`crate://`, a value that does not cast rejects the whole chunk, and a duplicate
+primary key is skipped without an error.
 
 :::{rubric} Synopsis
 :::
@@ -173,6 +180,11 @@ engine = sa.create_engine("crate://")
 session = sessionmaker(bind=engine)()
 refresh_after_dml(session)
 ```
+
+With SQLAlchemy 2.0 and later, it also accepts an `AsyncEngine`, an
+`AsyncSession` or an `async_sessionmaker`. For an `async_sessionmaker`, only
+the sessions it creates run `REFRESH TABLE`. To refresh a single table from
+async code, use `await arefresh_table(connection, table)`.
 
 :::{warning}
 Refreshing the table after each DML operation can cause serious performance

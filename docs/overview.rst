@@ -17,7 +17,7 @@ The ``sqlalchemy-cratedb`` package provides the :ref:`SQLAlchemy dialect
 installation time, and can be used without further configuration.
 
 The CrateDB SQLAlchemy dialect is validated to work with SQLAlchemy versions
-``1.3``, ``1.4``, and ``2.0``.
+``1.4``, ``2.0``, and ``2.1``.
 
 .. SEEALSO::
 
@@ -147,6 +147,45 @@ Once you have an CrateDB ``engine`` set up, you can create and use an SQLAlchemy
 .. SEEALSO::
 
     SQLAlchemy has more documentation about this topic on :doc:`sa:orm/session_basics`.
+
+
+.. _client-timeout:
+
+Client timeout with ``crate+psycopg://``
+........................................
+
+A CrateDB node that freezes without closing its sockets leaves a statement on
+it waiting forever. With ``create_async_engine()``, the ``client_timeout``
+option ends such a statement on the client after the given number of seconds::
+
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    engine = create_async_engine(
+        "crate+psycopg://crate@/doc"
+        "?host=node1:5432&host=node2:5432&host=node3:5432&client_timeout=30"
+    )
+
+    # Or, equivalently:
+    engine = create_async_engine(
+        "crate+psycopg://crate@/doc?host=node1:5432&host=node2:5432&host=node3:5432",
+        connect_args={"client_timeout": 30},
+    )
+
+When ``client_timeout`` expires:
+
+- The statement fails with ``OperationalError``. Its connection is closed, and
+  the pool replaces it.
+- New connections leave that host out for 30 seconds, while other hosts remain.
+- The statement may keep running on the server. CrateDB does not stop a query
+  when its client disconnects.
+
+The timeout counts the whole statement, including the transfer of its result.
+Set it above the time your longest statement takes, including large results.
+
+``client_timeout`` is off by default. It is only available with
+``create_async_engine()``, and does not apply with a custom ``async_creator``.
+With ``create_engine()``, use ``connect_timeout``, and ``tcp_user_timeout`` on
+Linux.
 
 
 .. _cloud-connect:
@@ -428,7 +467,8 @@ insert two records:
     Behind the scenes, if you update an ``ObjectType`` property, and ``commit`` that
     change, the :ref:`UPDATE <crate-reference:dml-updating-data>` statement sent
     to CrateDB will only include the data necessary to update the changed
-    sub-columns.
+    sub-columns. If a flush updates several rows at once, the dialect sends the
+    whole object for each row.
 
 .. _objectarray:
 

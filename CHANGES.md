@@ -6,6 +6,56 @@
   generic conversion formatted them through a float, dropping digits beyond
   double precision. Together with crate/crate-python#835, `NUMERIC` reads keep
   every digit
+- Fix: `ARRAY` columns convert their elements like a single value of the
+  item type. `ARRAY(DateTime)` reads `datetime` values instead of epoch
+  milliseconds, and `ARRAY(Time)` and `ARRAY(UUID)` values can be written
+  on `crate+psycopg://`
+
+## 2026/12/16 0.46.0
+- Dialect: Added the experimental `crate+psycopg://` dialect over the PostgreSQL 
+  wire protocol with psycopg 3. It works with `create_engine()` and 
+  `create_async_engine()`, and needs SQLAlchemy 2.0.44 or later. The
+  `executemany_mode` option, `bulk` (default) or `loop`, selects how a
+  batch of rows is sent. `insert_bulk` works on it too.
+- Dialect: Added the `client_timeout=<seconds>` option to `crate+psycopg://`
+  with `create_async_engine()`. A statement that waits longer fails with
+  `OperationalError` and may keep running on the server.
+- Support: `refresh_after_dml()` accepts an `AsyncEngine`, an `AsyncSession`
+  or an `async_sessionmaker`, with SQLAlchemy 2.0 and later. Added
+  `arefresh_table()`, the awaitable counterpart of `refresh_table()`
+
+## 2026/11/24 0.45.0
+- BREAKING: Dropped support for SQLAlchemy 1.3, which is EOL since 2021.
+  The minimum supported version is SQLAlchemy 1.4
+- Deprecated support for SQLAlchemy 1.4, which is EOL. Importing the dialect
+  with SQLAlchemy 1.4 emits a `FutureWarning`. A future release will
+  require SQLAlchemy 2.0
+- Dialect: Fixed `get_view_names()` listing the views of every schema
+- Dialect: Fixed an `UPDATE` with several parameter sets failing with "A value
+  is required for bind parameter". This includes an ORM flush that changes two
+  or more rows.
+- Dialect: Report the driver's `ConnectionError` and a closed connection as
+  disconnects. `pool_pre_ping` now replaces such connections, a closed
+  connection no longer stays in the pool, and `connection_invalidated` is set
+  on the raised error. A statement that runs longer than the client's `timeout`
+  is not reported as a disconnect, because the server may still execute it.
+- Types: Fixed reading a NULL `GEO_POINT` or `GEO_SHAPE` value raising
+  `TypeError: 'NoneType' object is not iterable`. NULL values now read as
+  `None`
+
+## 2026/10/19 0.44.0
+- Types: Fixed `sa.Time` raising `Cannot find data type: time`. `Time` columns 
+  are created as `STRING` and hold values in ISO 8601 format.
+- Types: Fixed `DateTime` results failing when the driver's `time_zone`
+  connect argument is set. Timezone-aware `datetime` values converted by the
+  driver now pass through unchanged
+- Dependencies: Replaced `cratedb-toolkit[testing]` with
+  `testcontainers>=4.15,<5` in the `test` extra
+- Types: Fixed `UUID` columns rejecting every insert, since values were bound
+  as 32 hex digits while CrateDB's `UUID` type takes the dashed form. The
+  portable `Uuid` type keeps its `CHAR(32)` storage. Storing `UUID` requires
+  CrateDB 6.2 or later
+- Types: Added `uuid` and `uuid_array` to the reflected type map
 - Types: Fixed `CLOB`, `NCHAR`, `NVARCHAR`, `DATETIME`, and `DATE` compiling to
   type names CrateDB cannot parse. They now map to `STRING`, `CHAR`, `VARCHAR`,
   and `TIMESTAMP` respectively, matching their generic lower-case counterparts
@@ -23,6 +73,22 @@
   columns need migrating to `NUMERIC`
 - Types: Added `numeric` and `numeric_array` to the reflected type map, where
   they previously resolved to an abstract type that could not be compiled
+- Compiler: Fixed array indexes rendering as object keys, as in `arr['1']`.
+  Added support for array slices, and for columns and expressions as indexes
+- Compiler: Fixed cached statements on `sa.JSON` and `ObjectArray` columns
+  reusing the subscript of an earlier statement, which returned values of
+  another key. Fixed object keys containing a quote
+- BREAKING: Compiler: A statement with a literal subscript on an `sa.JSON`,
+  `ObjectArray` or `ARRAY` column can't run with `executemany()` on a cached
+  engine. For that, use `execution_options(compiled_cache=None)`
+- BREAKING: Compiler: An integer subscript on a nested object renders as an
+  array position. Write the key as a string, as in `obj['n']['1']`
+- Compiler: `bool`, `float` and `None` subscripts raise `CompileError`
+- Types: Added `geo_point`, `geo_shape`, `ip` and `character` to the
+  reflected type map, and arrays of mapped types
+- Types: Reflected `CHAR` and `VARCHAR` columns keep their declared length
+- Types: A reflected column of an unknown type warns and becomes
+  `UnresolvedType`, which raises `CompileError` naming the column in DDL
 
 ## 2026/06/22 0.43.1
 - Compiler: Fixed `AttributeError: 'CrateCompilerSA20' object has no attribute

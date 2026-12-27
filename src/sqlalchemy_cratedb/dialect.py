@@ -21,23 +21,26 @@
 
 import decimal
 import logging
+import uuid
 import warnings
 from datetime import date, datetime, time
 
 from sqlalchemy import types as sqltypes
 from sqlalchemy.engine import default, reflection
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import ArgumentError, SQLAlchemyError
 from sqlalchemy.sql import functions
-from sqlalchemy.util import asbool, to_list
+from sqlalchemy.util import asbool, to_list, warn
 
 from .compiler import (
     CrateDDLCompiler,
     CrateIdentifierPreparer,
     CrateTypeCompiler,
 )
-from .sa_version import SA_1_4, SA_2_0, SA_VERSION
-from .type import FloatVector, ObjectArray, ObjectType
+from .sa_version import SA_2_0, SA_VERSION
+from .type import IP, FloatVector, Geopoint, Geoshape, ObjectArray, ObjectType, UnresolvedType
 from .util import SSLMode
+
+ARRAY_SUFFIX = "_array"
 
 
 class Double(sqltypes.Float):
@@ -58,7 +61,8 @@ TYPES_MAP = {
     "timestamp with time zone": sqltypes.TIMESTAMP(timezone=True),
     "timestamp without time zone": sqltypes.TIMESTAMP(timezone=False),
     "object": ObjectType,
-    "object_array": ObjectArray,  # TODO: Can this also be improved to use `sqltypes.ARRAY`?
+    # `ObjectArray` tracks mutation of its objects, which a derived `ARRAY` would lose.
+    "object_array": ObjectArray,
     "integer": sqltypes.INTEGER,
     "long": sqltypes.BIGINT,
     "bigint": sqltypes.BIGINT,
@@ -70,37 +74,20 @@ TYPES_MAP = {
     "text": sqltypes.VARCHAR,
     "numeric": sqltypes.NUMERIC,
     "float_vector": FloatVector,
+    "geo_point": Geopoint,
+    "geo_shape": Geoshape,
+    "ip": IP,
+    "character": sqltypes.CHAR,
 }
-
-# For SQLAlchemy >= 1.4.
-try:
-    from sqlalchemy.types import ARRAY
-
-    TYPES_MAP["integer_array"] = ARRAY(sqltypes.INTEGER)
-    TYPES_MAP["boolean_array"] = ARRAY(sqltypes.BOOLEAN)
-    TYPES_MAP["short_array"] = ARRAY(sqltypes.SMALLINT)
-    TYPES_MAP["smallint_array"] = ARRAY(sqltypes.SMALLINT)
-    TYPES_MAP["timestamp_array"] = ARRAY(sqltypes.TIMESTAMP(timezone=False))
-    TYPES_MAP["timestamp with time zone_array"] = ARRAY(sqltypes.TIMESTAMP(timezone=True))
-    TYPES_MAP["long_array"] = ARRAY(sqltypes.BIGINT)
-    TYPES_MAP["bigint_array"] = ARRAY(sqltypes.BIGINT)
-    TYPES_MAP["float_array"] = ARRAY(sqltypes.FLOAT)
-    TYPES_MAP["real_array"] = ARRAY(sqltypes.REAL)
-    TYPES_MAP["string_array"] = ARRAY(sqltypes.VARCHAR)
-    TYPES_MAP["text_array"] = ARRAY(sqltypes.VARCHAR)
-    TYPES_MAP["numeric_array"] = ARRAY(sqltypes.NUMERIC)
-except Exception:  # noqa: S110
-    pass
 
 # For SQLAlchemy >= 2.0.
 try:
     from sqlalchemy.types import DOUBLE, DOUBLE_PRECISION
 
     TYPES_MAP["double"] = DOUBLE
-    TYPES_MAP["double_array"] = ARRAY(DOUBLE)
     TYPES_MAP["double precision"] = DOUBLE_PRECISION
-    TYPES_MAP["double precision_array"] = ARRAY(DOUBLE_PRECISION)
-except Exception:  # noqa: S110
+    TYPES_MAP["uuid"] = sqltypes.UUID
+except ImportError:
     pass
 
 
@@ -234,7 +221,50 @@ class Numeric(sqltypes.Numeric):
         return process
 
 
+class Array(sqltypes.ARRAY):
+    """
+    Converts each element with the bind and result processors of its item type,
+    which the generic `ARRAY` skips.
+    """
+
+    def bind_processor(self, dialect):
+        item_process = self.item_type.dialect_impl(dialect).bind_processor(dialect)
+        return self._process_items(item_process, list)
+
+    def result_processor(self, dialect, coltype):
+        item_process = self.item_type.dialect_impl(dialect).result_processor(dialect, coltype)
+        return self._process_items(item_process, tuple if self.as_tuple else list)
+
+    def _process_items(self, item_process, collection):
+        if item_process is None and collection is list:
+            return None
+        item_type = self.item_type
+
+        def convert(item):
+            try:
+                return item_process(item)
+            except (AssertionError, AttributeError, TypeError, ValueError) as exc:
+                if isinstance(item, list):
+                    raise ValueError(
+                        f"ARRAY({item_type!r}) cannot convert the nested array {item!r}, "
+                        "declare the column with `dimensions` set to its depth"
+                    ) from exc
+                raise
+
+        def process(value, dimensions=self.dimensions or 1):
+            if value is None:
+                return None
+            if dimensions > 1:
+                return collection(process(item, dimensions - 1) for item in value)
+            if item_process is None:
+                return collection(value)
+            return collection(convert(item) for item in value)
+
+        return process
+
+
 colspecs = {
+    sqltypes.ARRAY: Array,
     sqltypes.Date: Date,
     sqltypes.DateTime: DateTime,
     sqltypes.TIMESTAMP: DateTime,
@@ -245,17 +275,51 @@ colspecs = {
 }
 
 if SA_VERSION >= SA_2_0:
+
+    class UUID(sqltypes.UUID):
+        """
+        CrateDB's `UUID` column accepts the dashed form only, while SQLAlchemy binds
+        the 32-digit form for any dialect without native UUID support.
+        """
+
+        def bind_processor(self, dialect):
+            def process(value):
+                if value is None:
+                    return None
+                return str(value if isinstance(value, uuid.UUID) else uuid.UUID(value))
+
+            return process
+
+        def literal_processor(self, dialect):
+            def process(value):
+                return "'{0}'".format(value if isinstance(value, uuid.UUID) else uuid.UUID(value))
+
+            return process
+
+    colspecs[sqltypes.UUID] = UUID
+
+if SA_VERSION >= SA_2_0:
     from .compat.core20 import CrateCompilerSA20
 
     statement_compiler = CrateCompilerSA20
-elif SA_VERSION >= SA_1_4:
+else:
     from .compat.core14 import CrateCompilerSA14
 
     statement_compiler = CrateCompilerSA14
-else:
-    from .compat.core10 import CrateCompilerSA10
 
-    statement_compiler = CrateCompilerSA10
+
+def _is_read_timeout(error):
+    """
+    Whether the driver raised ``error`` because a request exceeded its read timeout.
+    """
+    from urllib3.exceptions import MaxRetryError, ReadTimeoutError
+
+    for inner in (error.__cause__, error.__context__):
+        if isinstance(inner, MaxRetryError):
+            inner = inner.reason
+        if isinstance(inner, ReadTimeoutError):
+            return True
+    return False
 
 
 class CrateDialect(default.DefaultDialect):
@@ -275,6 +339,10 @@ class CrateDialect(default.DefaultDialect):
     implicit_returning = True
     insert_returning = True
     update_returning = True
+
+    # `insert_bulk` uses `bulk_parameters` of the HTTP driver; dialects without
+    # it insert each chunk with `UNNEST` instead.
+    _insert_bulk_unnest = False
 
     def __init__(self, **kwargs):
         default.DefaultDialect.__init__(self, **kwargs)
@@ -310,6 +378,14 @@ class CrateDialect(default.DefaultDialect):
         # implementing this as noop seems to cause sqlalchemy to propagate the
         # original exception to the user
         pass
+
+    def is_disconnect(self, e, connection, cursor):
+        exceptions = self.dbapi.exceptions
+        if isinstance(e, exceptions.ConnectionError):
+            return not _is_read_timeout(e)
+        if isinstance(e, exceptions.ProgrammingError):
+            return str(e) == "Connection closed"
+        return False
 
     def connect(self, host=None, port=None, *args, **kwargs):
         server = None
@@ -403,6 +479,15 @@ class CrateDialect(default.DefaultDialect):
     def dbapi(cls):
         return cls.import_dbapi()
 
+    @classmethod
+    def get_async_dialect_cls(cls, url):
+        raise ArgumentError(
+            f"The {url.drivername}:// dialect has no asyncio support. "
+            "Use crate+psycopg://, which speaks the PostgreSQL wire protocol on port 5432: "
+            "create_async_engine('crate+psycopg://crate@localhost:5432/doc'). "
+            "Install it with `pip install 'sqlalchemy-cratedb[psycopg]'`."
+        )
+
     def has_schema(self, connection, schema, **kw):
         return schema in self.get_schema_names(connection, **kw)
 
@@ -431,8 +516,11 @@ class CrateDialect(default.DefaultDialect):
 
     @reflection.cache
     def get_view_names(self, connection, schema=None, **kw):
+        if schema is None:
+            schema = self._get_effective_schema_name(connection)
         cursor = connection.exec_driver_sql(
             "SELECT table_name FROM information_schema.views "
+            "WHERE {0} = ? "
             "ORDER BY table_name ASC, {0} ASC".format(self.schema_column),
             (schema or self.default_schema_name,),
         )
@@ -441,7 +529,7 @@ class CrateDialect(default.DefaultDialect):
     @reflection.cache
     def get_columns(self, connection, table_name, schema=None, **kw):
         query = (
-            "SELECT column_name, data_type "
+            "SELECT column_name, data_type, character_maximum_length "
             "FROM information_schema.columns "
             "WHERE table_name = ? AND {0} = ? "
             "AND column_name !~ ?".format(self.schema_column)
@@ -507,9 +595,15 @@ class CrateDialect(default.DefaultDialect):
         return "table_schema"
 
     def _create_column_info(self, row):
+        name, data_type, length = row
+        type_ = self._resolve_type(data_type)
+        if isinstance(type_, UnresolvedType):
+            warn("Did not recognize type '{0}' of column '{1}'".format(data_type, name))
+        if length is not None and isinstance(type_, type) and issubclass(type_, sqltypes.String):
+            type_ = type_(length)
         return {
-            "name": row[0],
-            "type": self._resolve_type(row[1]),
+            "name": name,
+            "type": type_,
             # In Crate every column is nullable except PK
             # Primary Key Constraints are not nullable anyway, no matter what
             # we return here, so it's fine to return always `True`
@@ -517,7 +611,26 @@ class CrateDialect(default.DefaultDialect):
         }
 
     def _resolve_type(self, type_):
-        return TYPES_MAP.get(type_, sqltypes.UserDefinedType)
+        resolved = self._lookup_type(type_)
+        if resolved is None:
+            return UnresolvedType(type_)
+        return resolved
+
+    def _lookup_type(self, type_):
+        resolved = TYPES_MAP.get(type_)
+        if resolved is not None:
+            return resolved
+        if not type_.endswith(ARRAY_SUFFIX):
+            return None
+        element_name = type_[: -len(ARRAY_SUFFIX)]
+        # The type compiler refuses `dimensions`, so a nested array could not be created again.
+        if not element_name or element_name.endswith(ARRAY_SUFFIX):
+            return None
+        element_type = self._lookup_type(element_name)
+        # CrateDB reports no length for array elements, and a bare `CHAR` holds one character.
+        if element_type is None or element_type is sqltypes.CHAR:
+            return None
+        return sqltypes.ARRAY(element_type)
 
     def has_ilike_operator(self):
         """

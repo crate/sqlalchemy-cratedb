@@ -10,7 +10,7 @@ About
 *****
 
 The :ref:`CrateDB dialect <using-sqlalchemy>` for `SQLAlchemy`_ provides adapters
-for `CrateDB`_ and SQLAlchemy. The supported versions are 1.3, 1.4, and 2.0.
+for `CrateDB`_ and SQLAlchemy. The supported versions are 1.4, 2.0, and 2.1.
 The package is available from `PyPI`_ at `sqlalchemy-cratedb`_.
 
 The connector can be used to connect to both `CrateDB`_ and `CrateDB
@@ -127,6 +127,28 @@ Load results into `pandas`_ DataFrame.
         df = pd.read_sql(sql=sa.text(query), con=connection)
         df.info()
         print(df)
+
+
+asyncio
+=======
+
+To use SQLAlchemy's asyncio extension, connect over the PostgreSQL wire protocol
+with the experimental ``crate+psycopg://`` dialect.
+
+.. code-block:: shell
+
+    pip install 'sqlalchemy-cratedb[psycopg]'
+
+.. code-block:: python
+
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    engine = create_async_engine("crate+psycopg://crate@localhost:5432/doc")
+
+.. toctree::
+    :maxdepth: 2
+
+    psycopg
 
 
 Data Types
