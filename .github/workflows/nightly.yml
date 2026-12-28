@@ -70,3 +70,32 @@ jobs:
           # Run linters and software tests.
           export SQLALCHEMY_WARN_20=1
           poe check
+
+  failover:
+    name: "Failover: One of several CrateDB nodes freezes or dies"
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+
+    env:
+      CRATEDB_VERSION: 'nightly'
+      SQLALCHEMY_VERSION: 'latest'
+      PIP_ALLOW_PRERELEASE: 'false'
+
+    steps:
+
+      - name: Acquire sources
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+          architecture: x64
+          cache: 'pip'
+          cache-dependency-path:
+            pyproject.toml
+
+      - name: Invoke tests
+        run: |
+          source bootstrap.sh
+          pytest -m failover

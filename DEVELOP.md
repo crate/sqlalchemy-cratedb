@@ -32,6 +32,9 @@ Run specific tests:
     # Integration tests, written as doctests.
     pytest tests/test_documentation.py
 
+    # Freeze or kill one of three CrateDB nodes. Deselected by default.
+    pytest -m failover
+
 Format code:
 
     poe format

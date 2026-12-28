@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 
 import pytest
+import sqlalchemy as sa
 from crate.client.http import Client
 
 from tests.util import TEST_DRIVER, CrateDBTestAdapter
@@ -40,6 +41,17 @@ def cratedb_service():
         yield db
     finally:
         db.stop()
+
+
+@pytest.fixture
+def http(cratedb_service):
+    """
+    A `crate://` connection, the reference for values and reflection.
+    """
+    engine = sa.create_engine(cratedb_service.http_dburi)
+    with engine.connect() as connection:
+        yield connection
+    engine.dispose()
 
 
 @pytest.fixture(scope="session")

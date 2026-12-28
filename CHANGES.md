@@ -1,13 +1,31 @@
 # Changelog
 
 ## Unreleased
-- Dialect: Added the experimental `crate+psycopg://` dialect over the PostgreSQL 
-  wire protocol with psycopg 3. It works with `create_engine()` and 
-  `create_async_engine()`, and needs SQLAlchemy 2.0.44 or later.
+- Fix: `ARRAY` columns convert their elements like a single value of the
+  item type. `ARRAY(DateTime)` reads `datetime` values instead of epoch
+  milliseconds, and `ARRAY(Time)` and `ARRAY(UUID)` values can be written
+  on `crate+psycopg://`
 - Dialect: Reflect the precision and scale of `NUMERIC` columns, so a
   reflected table can be created again and reads its values at the column's
   scale. Requires CrateDB 6.4.6 or later; arrays of `NUMERIC` still reflect
   without them
+  
+## 2026/12/16 0.46.0
+- Dialect: Added the experimental `crate+psycopg://` dialect over the PostgreSQL 
+  wire protocol with psycopg 3. It works with `create_engine()` and 
+  `create_async_engine()`, and needs SQLAlchemy 2.0.44 or later. The
+  `executemany_mode` option, `bulk` (default) or `loop`, selects how a
+  batch of rows is sent. `insert_bulk` works on it too.
+- Dialect: Added the `client_timeout=<seconds>` option to `crate+psycopg://`
+  with `create_async_engine()`. A statement that waits longer fails with
+- Dialect: Reflect the precision and scale of `NUMERIC` columns, so a
+  reflected table can be created again and reads its values at the column's
+  scale. Requires CrateDB 6.4.6 or later; arrays of `NUMERIC` still reflect
+  without them
+  `OperationalError` and may keep running on the server.
+- Support: `refresh_after_dml()` accepts an `AsyncEngine`, an `AsyncSession`
+  or an `async_sessionmaker`, with SQLAlchemy 2.0 and later. Added
+  `arefresh_table()`, the awaitable counterpart of `refresh_table()`
 
 ## 2026/11/24 0.45.0
 - BREAKING: Dropped support for SQLAlchemy 1.3, which is EOL since 2021.
@@ -27,9 +45,6 @@
 - Types: Fixed reading a NULL `GEO_POINT` or `GEO_SHAPE` value raising
   `TypeError: 'NoneType' object is not iterable`. NULL values now read as
   `None`
-- Support: `refresh_after_dml()` accepts an `AsyncEngine`, an `AsyncSession`
-  or an `async_sessionmaker`, with SQLAlchemy 2.0 and later. Added
-  `arefresh_table()`, the awaitable counterpart of `refresh_table()`
 
 ## 2026/10/19 0.44.0
 - Types: Fixed `sa.Time` raising `Cannot find data type: time`. `Time` columns 

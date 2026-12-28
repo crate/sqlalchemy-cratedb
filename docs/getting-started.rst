@@ -56,6 +56,13 @@ to a different server the following syntax can be used:
     >>> sa.create_engine('crate://otherserver:4200')
     Engine(crate://otherserver:4200)
 
+.. note::
+
+    ``crate://`` connects over HTTP, port 4200, and does not support
+    SQLAlchemy's asyncio extension. For ``create_async_engine()``, use the
+    experimental ``crate+psycopg://`` dialect over the PostgreSQL wire
+    protocol, port 5432. See :ref:`psycopg`.
+
 Multiple Hosts
 --------------
 Because CrateDB is a clustered database running on multiple servers, it is
