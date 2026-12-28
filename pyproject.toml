@@ -90,7 +90,7 @@ optional-dependencies.all = [
   "sqlalchemy-cratedb[vector]",
 ]
 optional-dependencies.develop = [
-  "mypy<2.5",
+  "mypy<2.6",
   "poethepoet<1",
   "pyproject-fmt<3",
   "ruff<0.16",
