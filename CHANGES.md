@@ -18,10 +18,6 @@
   batch of rows is sent. `insert_bulk` works on it too.
 - Dialect: Added the `client_timeout=<seconds>` option to `crate+psycopg://`
   with `create_async_engine()`. A statement that waits longer fails with
-- Dialect: Reflect the precision and scale of `NUMERIC` columns, so a
-  reflected table can be created again and reads its values at the column's
-  scale. Requires CrateDB 6.4.6 or later; arrays of `NUMERIC` still reflect
-  without them
   `OperationalError` and may keep running on the server.
 - Support: `refresh_after_dml()` accepts an `AsyncEngine`, an `AsyncSession`
   or an `async_sessionmaker`, with SQLAlchemy 2.0 and later. Added
