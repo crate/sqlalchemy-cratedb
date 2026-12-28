@@ -56,9 +56,9 @@ def test_reflected_geo_column_resolves_to_the_geo_type():
 @pytest.mark.parametrize(
     ("row", "rendered"),
     [
-        (("c", "character", 5, None, None), "c CHAR(5)"),
-        (("c", "text", 10, None, None), "c VARCHAR(10)"),
-        (("c", "text", None, None, None), "c VARCHAR"),
+        (("c", "character", 5, None, None, True), "c CHAR(5)"),
+        (("c", "text", 10, None, None, True), "c VARCHAR(10)"),
+        (("c", "text", None, None, None, True), "c VARCHAR"),
     ],
 )
 def test_reflected_string_column_keeps_its_length(row, rendered):
@@ -68,9 +68,9 @@ def test_reflected_string_column_keeps_its_length(row, rendered):
 @pytest.mark.parametrize(
     ("row", "rendered"),
     [
-        (("c", "numeric", None, 10, 2), "c NUMERIC(10, 2)"),
+        (("c", "numeric", None, 10, 2, True), "c NUMERIC(10, 2)"),
         # CrateDB reports a declared `NUMERIC(5)` with a scale of zero.
-        (("c", "numeric", None, 5, 0), "c NUMERIC(5, 0)"),
+        (("c", "numeric", None, 5, 0, True), "c NUMERIC(5, 0)"),
     ],
 )
 def test_reflected_numeric_column_renders_its_precision_and_scale(row, rendered):
@@ -82,8 +82,8 @@ def test_reflected_numeric_column_renders_its_precision_and_scale(row, rendered)
     [
         # CrateDB before 6.4.6 reports no scale. An unknown scale is not zero:
         # `NUMERIC(10)` would drop the decimals of a table created from it.
-        ("c", "numeric", None, 10, None),
-        ("c", "numeric", None, None, None),
+        ("c", "numeric", None, 10, None, True),
+        ("c", "numeric", None, None, None, True),
     ],
 )
 def test_reflected_numeric_column_without_both_values_has_no_precision(row):
@@ -102,7 +102,7 @@ def test_reflected_numeric_column_without_both_values_has_no_precision(row):
 
 def test_reflected_integer_column_ignores_its_reported_precision():
     # The precision of an integer is its bit width, fixed by the type.
-    assert "\tc INT\n" in render_row_ddl(("c", "integer", None, 32, 0))
+    assert "\tc INT\n" in render_row_ddl(("c", "integer", None, 32, 0, True))
 
 
 @pytest.mark.parametrize(
@@ -194,7 +194,7 @@ def test_unresolved_type_prints_its_crate_type_name():
 
 def test_reflected_unknown_type_warns_with_the_column_name():
     with pytest.warns(sa.exc.SAWarning, match="type '{0}' of column 'c'".format(UNRESOLVABLE)):
-        column = CrateDialect()._create_column_info(("c", UNRESOLVABLE, None, None, None))
+        column = CrateDialect()._create_column_info(("c", UNRESOLVABLE, None, None, None, True))
     assert isinstance(column["type"], sqltypes.NullType)
 
 
@@ -270,3 +270,27 @@ def test_ip_column_stores_ipaddress_objects(cratedb_service):
         connection.exec_driver_sql("REFRESH TABLE ip_addresses")
         stored = connection.execute(sa.select(table.c.address)).scalars().all()
     assert sorted(stored) == ["10.0.0.1", "10.0.0.2", "::1"]
+
+
+def test_get_columns_nullable_live(cratedb_service):
+    """
+    Primary key and `NOT NULL` columns reflect as not nullable on a real server,
+    whichever type the server reports `information_schema.columns.is_nullable` as.
+    """
+    engine = cratedb_service.engine
+    with engine.begin() as conn:
+        conn.exec_driver_sql("DROP TABLE IF EXISTS testdrive.nullable_reflection")
+        conn.exec_driver_sql(
+            "CREATE TABLE testdrive.nullable_reflection "
+            "(id INT PRIMARY KEY, code INT NOT NULL, x TEXT)"
+        )
+    try:
+        columns = sa.inspect(engine).get_columns("nullable_reflection", schema="testdrive")
+        assert [(c["name"], c["nullable"]) for c in columns] == [
+            ("id", False),
+            ("code", False),
+            ("x", True),
+        ]
+    finally:
+        with engine.begin() as conn:
+            conn.exec_driver_sql("DROP TABLE IF EXISTS testdrive.nullable_reflection")

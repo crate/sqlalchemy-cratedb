@@ -1,6 +1,14 @@
 # Changelog
 
 ## Unreleased
+- Reflection: `get_columns` reports `nullable` from `information_schema.columns`,
+  so primary key and `NOT NULL` columns reflect as `nullable=False` instead of
+  always `True`
+- Reflection: `has_table` reports views as well as tables, like SQLAlchemy
+  2.0's `Inspector.has_table`, and `get_view_definition` is implemented
+- Reflection: `get_columns`, `get_pk_constraint` and
+  `get_view_definition` use the `schema` URL parameter that `get_table_names`
+  already honours, instead of falling back to `doc`
 - Fix: `ARRAY` columns convert their elements like a single value of the
   item type. `ARRAY(DateTime)` reads `datetime` values instead of epoch
   milliseconds, and `ARRAY(Time)` and `ARRAY(UUID)` values can be written

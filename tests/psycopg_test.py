@@ -1027,6 +1027,10 @@ def test_reflection_matches_http(engine, http):
             }
             assert ours.get_schema_names() == theirs.get_schema_names()
             assert ours.has_table("psycopg_reflection")
+            assert ours.has_table("psycopg_reflection_view")
+            definition = ours.get_view_definition("psycopg_reflection_view")
+            assert definition == theirs.get_view_definition("psycopg_reflection_view")
+            assert "psycopg_reflection" in definition
         finally:
             connection.execute(sa.text("DROP VIEW psycopg_reflection_view"))
             metadata.drop_all(connection)
