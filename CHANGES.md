@@ -5,7 +5,11 @@
   item type. `ARRAY(DateTime)` reads `datetime` values instead of epoch
   milliseconds, and `ARRAY(Time)` and `ARRAY(UUID)` values can be written
   on `crate+psycopg://`
-
+- Dialect: Reflect the precision and scale of `NUMERIC` columns, so a
+  reflected table can be created again and reads its values at the column's
+  scale. Requires CrateDB 6.4.6 or later; arrays of `NUMERIC` still reflect
+  without them
+  
 ## 2026/12/16 0.46.0
 - Dialect: Added the experimental `crate+psycopg://` dialect over the PostgreSQL 
   wire protocol with psycopg 3. It works with `create_engine()` and 
