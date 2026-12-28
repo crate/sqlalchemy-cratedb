@@ -37,7 +37,14 @@ FakeCursor = MagicMock(name="FakeCursor", spec=Cursor)
 # Cursor description of the `get_columns` query.
 COLUMNS_DESCRIPTION = tuple(
     (name, None, None, None, None, None, None)
-    for name in ("column_name", "data_type", "character_maximum_length", "is_nullable")
+    for name in (
+        "column_name",
+        "data_type",
+        "character_maximum_length",
+        "numeric_precision",
+        "numeric_scale",
+        "is_nullable",
+    )
 )
 
 
@@ -162,9 +169,9 @@ class SqlAlchemyDialectTest(TestCase):
     def test_get_columns_nullable(self):
         self.init_mock(
             return_value=[
-                ["id", "integer", None, False],
-                ["code", "integer", None, False],
-                ["x", "text", None, True],
+                ["id", "integer", None, None, None, False],
+                ["code", "integer", None, None, None, False],
+                ["x", "text", None, None, None, True],
             ]
         )
         # One description entry per selected column, or SQLAlchemy 1.x truncates the rows.
@@ -184,9 +191,9 @@ class SqlAlchemyDialectTest(TestCase):
         """
         self.init_mock(
             return_value=[
-                ["id", "integer", None, "NO"],
-                ["code", "integer", None, "NO"],
-                ["x", "text", None, "YES"],
+                ["id", "integer", None, None, None, "NO"],
+                ["code", "integer", None, None, None, "NO"],
+                ["x", "text", None, None, None, "YES"],
             ]
         )
         self.fake_cursor.description = COLUMNS_DESCRIPTION
@@ -267,7 +274,9 @@ class SqlAlchemyDialectUrlSchemaTest(TestCase):
 
     def test_get_columns(self):
         self.fake_cursor.description = COLUMNS_DESCRIPTION
-        self.fake_cursor.fetchall = MagicMock(return_value=[["id", "integer", None, False]])
+        self.fake_cursor.fetchall = MagicMock(
+            return_value=[["id", "integer", None, None, None, False]]
+        )
         inspect(self.engine).get_columns("t")
         eq_(self.parameters[-1][:2], ("t", "sales"))
 

@@ -524,7 +524,7 @@ class CrateDialect(default.DefaultDialect):
     def get_columns(self, connection, table_name, schema=None, **kw):
         query = (
             "SELECT column_name, data_type, character_maximum_length, "
-            "numeric_precision, numeric_scale "
+            "numeric_precision, numeric_scale, is_nullable "
             "FROM information_schema.columns "
             "WHERE table_name = ? AND {0} = ? "
             "AND column_name !~ ? "
@@ -593,7 +593,7 @@ class CrateDialect(default.DefaultDialect):
         return "table_schema"
 
     def _create_column_info(self, row):
-        name, data_type, length, precision, scale = row
+        name, data_type, length, precision, scale, is_nullable = row
         type_ = self._resolve_type(data_type)
         if isinstance(type_, UnresolvedType):
             warn("Did not recognize type '{0}' of column '{1}'".format(data_type, name))
