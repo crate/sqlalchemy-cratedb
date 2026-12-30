@@ -17,6 +17,9 @@
   reflected table can be created again and reads its values at the column's
   scale. Requires CrateDB 6.4.6 or later; arrays of `NUMERIC` still reflect
   without them
+- Fix: `uuid.UUID` parameters on `crate+psycopg://` are sent as dashed strings
+  without a type, as on `crate://`, so they can be written to `TEXT` columns.
+  `SELECT :value` returns a `str` for them instead of a `uuid.UUID`
   
 ## 2026/12/16 0.46.0
 - Dialect: Added the experimental `crate+psycopg://` dialect over the PostgreSQL 
