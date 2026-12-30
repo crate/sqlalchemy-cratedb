@@ -1,11 +1,7 @@
 # Changelog
 
 ## Unreleased
-- Types: `Numeric` results that the driver returns as `Decimal` are kept
-  exact, rounded to the column's scale with `Decimal` arithmetic. SQLAlchemy's
-  generic conversion formatted them through a float, dropping digits beyond
-  double precision. Together with crate/crate-python#835, `NUMERIC` reads keep
-  every digit
+- Types: `Numeric` columns keep every digit of a `Decimal` returned by the driver.
 - Reflection: `get_columns` reports `nullable` from `information_schema.columns`,
   so primary key and `NOT NULL` columns reflect as `nullable=False` instead of
   always `True`

@@ -142,14 +142,15 @@ def test_reflected_numeric_reads_as_decimal(session):
     "type_,value,expected",
     [
         (sa.Numeric(38, 18), Decimal(EXACT_DIGITS), Decimal(EXACT_DIGITS)),
-        (sa.Numeric(10, 2), Decimal("2.5"), Decimal("2.50")),
+        # Not rounded to the type's scale: an expression's result can have more digits.
+        (sa.Numeric(10, 2), Decimal("1.40625"), Decimal("1.40625")),
         (sa.Numeric(), Decimal(EXACT_DIGITS), Decimal(EXACT_DIGITS)),
         (sa.Numeric(38, 18), None, None),
     ],
 )
 def test_numeric_result_keeps_driver_decimal_exact(type_, value, expected):
     """
-    A `Decimal` from the driver does not pass through a float.
+    A `Decimal` from the driver is returned as it is, without a float or rounding.
     """
     dialect = CrateDialect()
     process = type_.dialect_impl(dialect).result_processor(dialect, None)
