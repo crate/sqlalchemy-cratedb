@@ -466,20 +466,33 @@ def test_numeric_keeps_precision(engine):
         sa.Column("id", sa.Integer, primary_key=True),
         sa.Column("balance", sa.Numeric(20, 2)),
         sa.Column("balance_float", sa.Numeric(20, 2, asdecimal=False)),
+        sa.Column("rate", sa.Numeric(20, 3)),
     )
     balance = decimal.Decimal("9007199254740993.25")
+    rate = decimal.Decimal("1.125")
     with engine.connect() as connection:
         metadata.drop_all(connection, checkfirst=True)
         metadata.create_all(connection)
         try:
             connection.execute(
-                table.insert(), {"id": 1, "balance": balance, "balance_float": balance}
+                table.insert(),
+                {"id": 1, "balance": balance, "balance_float": balance, "rate": rate},
             )
             connection.execute(sa.text("REFRESH TABLE psycopg_balances"))
-            row = connection.execute(sa.select(table.c.balance, table.c.balance_float)).one()
+            row = connection.execute(
+                sa.select(
+                    table.c.balance,
+                    table.c.balance_float,
+                    (table.c.balance * table.c.rate).label("product"),
+                )
+            ).one()
             assert row.balance == balance
             assert type(row.balance_float) is float
             assert row.balance_float == float(balance)
+            # The expression type has a scale of 2 or 3, but its result
+            # has scale 5. The digits beyond the expression's scale are kept.
+            assert row.product == balance * rate
+            assert str(row.product) == "10133099161583617.40625"
         finally:
             metadata.drop_all(connection)
 

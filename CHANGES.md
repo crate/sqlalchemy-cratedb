@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Types: `Numeric` columns keep every digit of a `Decimal` returned by the driver.
 - Reflection: `get_columns` reports `nullable` from `information_schema.columns`,
   so primary key and `NOT NULL` columns reflect as `nullable=False` instead of
   always `True`
