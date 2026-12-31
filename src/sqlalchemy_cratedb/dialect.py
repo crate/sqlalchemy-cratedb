@@ -19,6 +19,7 @@
 # with Crate these terms will supersede the license and you may use the
 # software solely pursuant to the terms of the relevant commercial agreement.
 
+import decimal
 import logging
 import uuid
 import warnings
@@ -198,6 +199,26 @@ class Numeric(sqltypes.Numeric):
 
     def bind_processor(self, dialect):
         return None
+
+    def result_processor(self, dialect, coltype):
+        """
+        A `Decimal` from the driver is already exact and is returned as it is.
+        SQLAlchemy's generic conversion formats it through a float, dropping
+        digits beyond double precision, so it only handles other values, like
+        a `float` result. CrateDB sends columns at their declared scale, and
+        an expression's result can have a larger scale than its type, so the
+        `Decimal` is not rounded to the type's scale either.
+        """
+        generic = super().result_processor(dialect, coltype)
+
+        def process(value):
+            if isinstance(value, decimal.Decimal):
+                if not self.asdecimal:
+                    return float(value)
+                return value
+            return generic(value) if generic else value
+
+        return process
 
 
 class Array(sqltypes.ARRAY):
