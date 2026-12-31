@@ -17,7 +17,7 @@ if SA_VERSION < Version("2.0.44"):
 
 psycopg = pytest.importorskip("psycopg")
 
-from sqlalchemy_cratedb import Geopoint, ObjectArray, ObjectType  # noqa: E402
+from sqlalchemy_cratedb import Geopoint, ObjectArray, ObjectType, insert_bulk  # noqa: E402
 from sqlalchemy_cratedb.dialect_psycopg import (  # noqa: E402
     CrateDialect_psycopg,
     CrateDialectAsync_psycopg,
@@ -453,6 +453,68 @@ def test_native_uuid_values_match_http(engine, http):
         assert tuple(ours[1]) == (2, None, None)
     finally:
         metadata.drop_all(http)
+
+
+DEVICE_IDS = [
+    uuid.UUID("5f0b6b4e-6d2a-4a55-9b0e-1c9a3f2d7e41"),
+    uuid.UUID("0b6c4d5e-8f9a-4b1c-9d2e-3f4a5b6c7d8e"),
+]
+INSERT_DEVICE = sa.text("INSERT INTO psycopg_devices (device_id) VALUES (:device_id)")
+
+
+def _write_devices_with_pandas(connection, method=None):
+    pd = pytest.importorskip("pandas")
+    frame = pd.DataFrame({"device_id": pd.Series(DEVICE_IDS, dtype=object)})
+    frame.to_sql("psycopg_devices", connection, index=False, if_exists="append", method=method)
+
+
+WRITE_DEVICES = {
+    "text": lambda connection: [
+        connection.execute(INSERT_DEVICE, {"device_id": value}) for value in DEVICE_IDS
+    ],
+    "text-executemany": lambda connection: connection.execute(
+        INSERT_DEVICE, [{"device_id": value} for value in DEVICE_IDS]
+    ),
+    "core": lambda connection: connection.execute(
+        sa.table("psycopg_devices", sa.column("device_id", sa.String)).insert(),
+        [{"device_id": value} for value in DEVICE_IDS],
+    ),
+    "to_sql": _write_devices_with_pandas,
+    "insert_bulk": lambda connection: _write_devices_with_pandas(connection, insert_bulk),
+}
+
+
+@pytest.mark.parametrize("column_type", ["TEXT", "UUID"])
+@pytest.mark.parametrize("write", WRITE_DEVICES.values(), ids=WRITE_DEVICES)
+def test_uuid_parameters_match_http(engine, http, write, column_type):
+    if column_type == "UUID" and http.dialect.server_version_info < (6, 2):
+        pytest.skip("CrateDB < 6.2 has no UUID type")
+    select = sa.text(
+        "SELECT device_id FROM psycopg_devices WHERE device_id = :first OR device_id = ANY(:others)"
+    )
+    parameters = {"first": DEVICE_IDS[0], "others": DEVICE_IDS[1:]}
+    results = []
+    try:
+        with engine.connect() as connection:
+            for writer in (connection, http):
+                http.exec_driver_sql("DROP TABLE IF EXISTS psycopg_devices")
+                http.exec_driver_sql(f"CREATE TABLE psycopg_devices (device_id {column_type})")
+                write(writer)
+                http.exec_driver_sql("REFRESH TABLE psycopg_devices")
+                values = writer.execute(select, parameters).scalars()
+                results.append(sorted(str(value) for value in values))
+        ours, theirs = results
+        assert ours == theirs == sorted(str(value) for value in DEVICE_IDS)
+    finally:
+        http.exec_driver_sql("DROP TABLE IF EXISTS psycopg_devices")
+
+
+def test_selected_uuid_parameter_matches_http(engine, http):
+    statement = sa.text("SELECT :device_id")
+    with engine.connect() as connection:
+        ours = connection.execute(statement, {"device_id": DEVICE_IDS[0]}).scalar_one()
+    theirs = http.execute(statement, {"device_id": DEVICE_IDS[0]}).scalar_one()
+    assert ours == theirs == str(DEVICE_IDS[0])
 
 
 def test_numeric_keeps_precision(engine):

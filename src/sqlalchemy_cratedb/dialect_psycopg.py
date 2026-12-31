@@ -248,6 +248,20 @@ def _json_dumper():
     return CrateJsonDumper
 
 
+def _uuid_dumper():
+    """
+    A `uuid.UUID` dumper that sends the dashed string without a type
+    and CrateDB converts it to the type of the column.
+    """
+    from psycopg.adapt import Dumper
+
+    class CrateUUIDDumper(Dumper):
+        def dump(self, obj):
+            return str(obj).encode()
+
+    return CrateUUIDDumper
+
+
 class _ExecutionContext_psycopg(default.DefaultExecutionContext):
     def create_server_side_cursor(self):
         """
@@ -370,10 +384,13 @@ class CrateDialect_psycopg(CrateDialect):
 
     def on_connect(self):
         json_dumper = _json_dumper()
+        uuid_dumper = _uuid_dumper()
 
         def setup(dbapi_connection):
             self.set_isolation_level(dbapi_connection, "AUTOCOMMIT")
-            self.get_driver_connection(dbapi_connection).adapters.register_dumper(dict, json_dumper)
+            adapters = self.get_driver_connection(dbapi_connection).adapters
+            adapters.register_dumper(dict, json_dumper)
+            adapters.register_dumper(uuid.UUID, uuid_dumper)
 
         return setup
 
